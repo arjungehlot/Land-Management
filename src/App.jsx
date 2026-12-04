@@ -1,0 +1,57 @@
+import React, { useEffect, useState } from 'react';
+import { useStore, S, notify, loadProject, loadConfig, setUser, ROLES, api } from './lib/store.js';
+import { useRoute, go } from './lib/router.js';
+import { Icon, cx, Select } from './components/ui.jsx';
+import ModalHost from './components/Modal.jsx';
+import Toasts from './components/Toasts.jsx';
+import Dashboard from './pages/Dashboard.jsx';
+import Lands from './pages/Lands.jsx';
+import LandWizard from './pages/LandWizard.jsx';
+import ImportPdf from './pages/ImportPdf.jsx';
+import Planner from './pages/Planner.jsx';
+import Workspace from './components/Workspace.jsx';
+import MapPage from './pages/MapPage.jsx';
+import Plots from './pages/Plots.jsx';
+import Crm from './pages/Crm.jsx';
+import Visits from './pages/Visits.jsx';
+import Reports from './pages/Reports.jsx';
+import Admin from './pages/Admin.jsx';
+import PublicView from './pages/PublicView.jsx';
+
+const NAV = [['dashboard', 'Dashboard', 'chart', Dashboard], ['lands', 'Lands', 'home', Lands], ['planner', 'Land & Planner', 'layers', Planner], ['workspace', 'Plan Workspace', 'grid', Workspace], ['map', 'Map view', 'globe', MapPage], ['plots', 'Plots', 'tag', Plots], ['crm', 'Sales CRM', 'users', Crm], ['visits', 'Site Visits', 'cal', Visits], ['reports', 'Reports', 'file', Reports], ['admin', 'Admin', 'shield', Admin]];
+
+export default function App() {
+  const m = location.pathname.match(/^\/project\/([^/]+)/);
+  if (m) return <PublicView slug={m[1]} />;
+  return <Shell />;
+}
+
+function Shell() {
+  useStore(); const r = useRoute(), [open, setOpen] = useState(false), [err, setErr] = useState('');
+  useEffect(() => { Promise.all([loadProject(localStorage.getItem('pid')), loadConfig()]).then(() => { S.ready = true; notify(); if (!location.hash) go('dashboard'); }).catch((e) => setErr(e.message)); }, []);
+  useEffect(() => setOpen(false), [r]);
+  if (err) return <div className="grid min-h-screen place-items-center text-slate-500">Could not reach the server ({err}). Make sure <code className="mx-1">node server.js</code> is running.</div>;
+  if (!S.ready || !S.project) return <div className="grid min-h-screen place-items-center text-slate-400">Loading…</div>;
+  const key = r.split('/')[0], item = NAV.find((n) => n[0] === key), Page = r === 'lands/new' ? LandWizard : r === 'lands/import' ? ImportPdf : item ? item[3] : Dashboard, active = r === 'lands/new' || r === 'lands/import' ? 'lands' : item ? key : 'dashboard';
+  const full = active === 'workspace';
+  return (
+    <div className="flex min-h-screen bg-paper text-slate-800">
+      <aside className={cx('fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0', open ? 'translate-x-0 shadow-2xl' : '-translate-x-full')}>
+        <div className="flex items-center gap-2.5 border-b border-slate-100 px-4 py-4"><span className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-brand-600 to-brand-800 text-gold-400 shadow"><Icon n="map" s={20} /></span><div><div className="font-display text-lg font-semibold leading-tight text-slate-900">PlotWise</div><div className="text-[11px] text-slate-400">Land plotting & sales</div></div></div>
+        <nav className="flex-1 space-y-0.5 overflow-auto p-2.5">{NAV.map(([k, l, ic]) => <button key={k} onClick={() => go(k)} className={cx('flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition', active === k ? 'bg-brand-50 text-brand-800 shadow-[inset_3px_0_0_0] shadow-brand-600' : 'text-slate-600 hover:bg-slate-50')}><Icon n={ic} s={17} />{l}</button>)}</nav>
+        <div className="border-t border-slate-100 p-3 text-[11px] text-slate-400">Public page: <a className="text-brand-700" target="_blank" rel="noreferrer" href={`/project/${S.project.slug}`}>/project/{S.project.slug}</a></div>
+      </aside>
+      {open && <div className="fixed inset-0 z-40 bg-slate-900/30 lg:hidden" onClick={() => setOpen(false)} />}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex items-center gap-2 border-b border-slate-200 bg-white/90 px-3 py-2.5 backdrop-blur sm:px-5">
+          <button className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 lg:hidden" onClick={() => setOpen(true)}><Icon n="menu" s={18} /></button>
+          <Select className="max-w-[240px] font-semibold" value={S.project.id} onChange={async (e) => { await loadProject(e.target.value); }}>{S.projects.filter((p) => p.status !== 'archived').map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select>
+          <div className="ml-auto flex items-center gap-2"><span className="hidden whitespace-nowrap text-xs text-slate-400 sm:inline">Signed in as</span>
+            <Select className="w-44" value={S.user.id} onChange={(e) => setUser(e.target.value)}>{S.users.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.role}</option>)}</Select></div>
+        </header>
+        <main className={cx('min-w-0 flex-1', full ? 'p-0' : 'p-4 sm:p-6')}><div className={full ? 'h-[calc(100vh-3.6rem)]' : 'mx-auto max-w-[1500px]'}><Page key={S.project.id + r} /></div></main>
+      </div>
+      <ModalHost /><Toasts />
+    </div>
+  );
+}
