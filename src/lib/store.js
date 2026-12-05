@@ -162,6 +162,8 @@ const roadRectOf = (r) => r.rect || E.roadRect(r);
 // returns an error text when the rectangle collides with something (or leaves the land), else null
 export function rectProblem(rect, ignore = []) {
   if (rect.x1 - rect.x0 < 8 || rect.y1 - rect.y0 < 8) return 'Plot would be smaller than 8 ft – too small';
+  { const cur = ignore.length === 1 ? plotById(ignore[0]) : null, o = cur && E.plotRect(cur), e = 0.05;   // making a plot smaller can never create a new overlap — always allowed
+    if (o && rect.x0 >= o.x0 - e && rect.x1 <= o.x1 + e && rect.y0 >= o.y0 - e && rect.y1 <= o.y1 + e) return null; }
   if (!E.rectInPoly(rect, S.project.boundary, 0)) return 'Plot would go outside the land boundary';
   const hit = S.plots.find((p) => !ignore.includes(p.id) && E.rectOverlap(rect, E.plotRect(p)));
   if (hit) return `Overlaps plot ${hit.plotNumber}`;
@@ -185,15 +187,140 @@ export function resizeModal(id) {
       const ok = await setPlotRect(id, n); return ok; } });
 }
 const r1n = (v) => Math.round(v * 100) / 100;
+// ---- move several plots together / close the gaps between selected plots ----
+async function commitRects(label, list, rects) {
+  const fix = (p, f) => { const m = { ...p, ...f }; return { ...f, totalPrice: Math.round(m.area * m.pricePerSqFt), finalPrice: Math.round(m.area * m.pricePerSqFt) - (m.discount || 0) }; };
+  const fwd = [], back = [];
+  for (const p of list) { const f = fix(p, E.rectToPlotFields(p, rects.get(p.id))), b = {}; for (const k in f) b[k] = clone(p[k] ?? null); fwd.push({ op: 'update', col: 'plots', id: p.id, doc: f }); back.push({ op: 'update', col: 'plots', id: p.id, doc: b }); }
+  await bulk(label, fwd, back);
+}
+const movable = (ids) => { const all = ids.map(plotById).filter(Boolean), list = all.filter((p) => p.status === 'Available'); if (all.length - list.length) toast(`${all.length - list.length} sold / booked plot(s) are left where they are`); return list; };
+export async function moveSelected(ids, dx, dy) {
+  if (!needAdmin()) return false; const list = movable(ids); if (!list.length) return toast('Only Available plots can be moved', true), false;
+  const rects = new Map(list.map((p) => { const r = E.plotRect(p); return [p.id, { x0: r.x0 + dx, x1: r.x1 + dx, y0: r.y0 + dy, y1: r.y1 + dy }]; }));
+  const skip = ids.filter((i) => !list.some((p) => p.id === i));
+  for (const p of list) {
+    const n = rects.get(p.id), why = rectProblem({ x0: n.x0 + 0.1, x1: n.x1 - 0.1, y0: n.y0 + 0.1, y1: n.y1 - 0.1 }, ids.filter((i) => !skip.includes(i)));
+    const hit = !why && S.plots.find((q) => skip.includes(q.id) && E.rectOverlap({ x0: n.x0 + 0.1, x1: n.x1 - 0.1, y0: n.y0 + 0.1, y1: n.y1 - 0.1 }, E.plotRect(q)));
+    if (why || hit) { toast(`Cannot move – plot ${p.plotNumber}: ${why || 'overlaps plot ' + hit.plotNumber}`, true); return false; }
+  }
+  await commitRects(`Move ${list.length} plots`, list, rects); S.multi = new Set(list.map((p) => p.id)); notify(); return true;
+}
+// ---- auto-align: straighten the selected plots into neat, touching rows / columns ----
+export async function alignPlots(ids) {
+  if (!needAdmin()) return; const list = movable(ids); if (list.length < 2) return toast('Select at least 2 Available plots', true);
+  const info = list.map((p) => {
+    const c = E.plotCorners(p), d = (a, b) => Math.hypot(b.x - a.x, b.y - a.y), a0 = Math.abs(Math.atan2(c[1].y - c[0].y, c[1].x - c[0].x)) * 180 / Math.PI;
+    let w = (d(c[0], c[1]) + d(c[3], c[2])) / 2, h = (d(c[1], c[2]) + d(c[0], c[3])) / 2; if (a0 > 45 && a0 < 135) [w, h] = [h, w];
+    const xs = c.map((q) => q.x), ys = c.map((q) => q.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    return { p, w, h, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, x0, y0 };
+  });
+  const med = (a) => { const b = [...a].sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+  const xs = info.map((i) => i.cx), ys = info.map((i) => i.cy), spanX = Math.max(...xs) - Math.min(...xs), spanY = Math.max(...ys) - Math.min(...ys);
+  const tall = spanY >= spanX, tolBase = med(info.map((i) => (tall ? i.w : i.h)));
+  // group plots into columns (tall selection) or rows (wide selection)
+  const key = tall ? 'cx' : 'cy', groups = []; [...info].sort((a, b) => a[key] - b[key]).forEach((i) => { const g = groups.find((x) => Math.abs(x.c - i[key]) < tolBase * 0.6); if (g) { g.m.push(i); g.c = g.m.reduce((a, q) => a + q[key], 0) / g.m.length; } else groups.push({ c: i[key], m: [i] }); });
+  const rects = new Map();
+  for (const g of groups) {
+    const size = med(g.m.map((i) => (tall ? i.w : i.h))), r2 = (v) => Math.round(v * 2) / 2;
+    if (tall) { const x0 = r2(med(g.m.map((i) => i.cx - size / 2))); let y = Math.min(...g.m.map((i) => i.y0)); g.m.sort((a, b) => a.cy - b.cy).forEach((i) => { const h = r2(i.h); rects.set(i.p.id, { x0, x1: x0 + r2(size), y0: y, y1: y + h }); y += h; }); }
+    else { const y0 = r2(med(g.m.map((i) => i.cy - size / 2))); let x = Math.min(...g.m.map((i) => i.x0)); g.m.sort((a, b) => a.cx - b.cx).forEach((i) => { const w = r2(i.w); rects.set(i.p.id, { x0: x, x1: x + w, y0, y1: y0 + r2(size) }); x += w; }); }
+  }
+  const skip = ids.filter((i) => !list.some((p) => p.id === i)), bad = [], good = new Map(), shrink = (n) => ({ x0: n.x0 + 0.1, x1: n.x1 - 0.1, y0: n.y0 + 0.1, y1: n.y1 - 0.1 });
+  for (const p of list) {
+    const n = rects.get(p.id), t = shrink(n), why = rectProblem(t, ids.filter((i) => !skip.includes(i))) || ((q) => q && 'overlaps plot ' + q.plotNumber)(S.plots.find((q) => skip.includes(q.id) && E.rectOverlap(t, E.plotRect(q))));
+    if (why) bad.push(`${p.plotNumber}: ${why}`); else good.set(p.id, n);
+  }
+  const okList = list.filter((p) => good.has(p.id)); if (!okList.length) return toast(`Could not align – ${bad[0]}`, true);
+  await commitRects(`Align ${okList.length} plots`, okList, good); S.multi = new Set(ids); notify();
+  toast(`${okList.length} plots aligned in ${groups.length} ${tall ? 'column' : 'row'}${groups.length > 1 ? 's' : ''}${bad.length ? ` · ${bad.length} left as they were (${bad[0]})` : ''}`);
+}
+export async function closeGaps(ids, anchor = 'sw') {
+  if (!needAdmin()) return; const list = movable(ids); if (list.length < 2) return toast('Select at least 2 Available plots', true);
+  const orig = new Map(list.map((p) => [p.id, E.plotRect(p)])), rects = new Map(list.map((p) => [p.id, { ...orig.get(p.id) }])), EPS = 0.6, skip = ids.filter((i) => !list.some((p) => p.id === i));
+  const ov = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0)) / Math.max(1e-6, Math.min(a1 - a0, b1 - b0));
+  const ok = (n) => { const t = { x0: n.x0 + 0.1, x1: n.x1 - 0.1, y0: n.y0 + 0.1, y1: n.y1 - 0.1 }; return !rectProblem(t, ids.filter((i) => !skip.includes(i))) && !S.plots.some((q) => skip.includes(q.id) && E.rectOverlap(t, E.plotRect(q))); };
+  let moved = 0;
+  const pass = (lo, hi, plo, phi, fromLow) => {
+    const order = [...list].sort((p, q) => (fromLow ? 1 : -1) * (orig.get(p.id)[lo] - orig.get(q.id)[lo]));
+    for (const p of order) {
+      const o = orig.get(p.id); let par = null;
+      for (const q of list) { if (q === p) continue; const t = orig.get(q.id), side = fromLow ? o[lo] - t[hi] : t[lo] - o[hi]; if (side < -EPS || ov(o[plo], o[phi], t[plo], t[phi]) <= 0.5) continue; if (!par || side < par.side) par = { q, side }; }
+      if (!par) continue; const cur = rects.get(p.id), pr = rects.get(par.q.id), len = cur[hi] - cur[lo], n = { ...cur };
+      if (fromLow) { n[lo] = pr[hi]; n[hi] = n[lo] + len; } else { n[hi] = pr[lo]; n[lo] = n[hi] - len; }
+      if (Math.abs(n[lo] - cur[lo]) < 0.01) continue;
+      const bad = list.some((q) => q !== p && E.rectOverlap({ x0: n.x0 + 0.1, x1: n.x1 - 0.1, y0: n.y0 + 0.1, y1: n.y1 - 0.1 }, rects.get(q.id)));
+      if (!bad && ok(n)) { rects.set(p.id, n); moved++; }
+    }
+  };
+  pass('x0', 'x1', 'y0', 'y1', anchor.includes('w')); pass('y0', 'y1', 'x0', 'x1', anchor.includes('s'));
+  const ch = list.filter((p) => { const a = orig.get(p.id), b = rects.get(p.id); return Math.abs(a.x0 - b.x0) > 0.01 || Math.abs(a.y0 - b.y0) > 0.01; });
+  if (!ch.length) return toast('No gaps to remove between these plots');
+  await commitRects(`Remove gaps (${ch.length} plots)`, ch, rects); S.multi = new Set(ids); notify(); toast(`Gaps removed – ${ch.length} plots moved`);
+}
+
+// set the same size on every selected plot (blank field = keep that side as it is)
+export function bulkResizeModal(ids) {
+  if (!needAdmin()) return; const all = ids.map(plotById).filter(Boolean), list = all.filter((p) => p.status === 'Available');
+  if (!list.length) return toast('Only Available plots can be resized', true);
+  const skippedSold = all.length - list.length, ex = E.plotRect(list[0]);
+  modal({ title: `Set size · ${list.length} plots`, html: `<p style="margin-top:0">The size you enter is applied to <b>all ${list.length} selected plots</b> (e.g. 30 × 50). Leave a box empty to keep that side unchanged.${skippedSold ? `<br><span style="color:#b45309">${skippedSold} sold / booked plot(s) are skipped.</span>` : ''}</p>`,
+    fields: [{ name: 'w', label: 'Width (ft)', type: 'number', step: 'any', ph: 'keep' }, { name: 'h', label: 'Length / depth (ft)', type: 'number', step: 'any', ph: 'keep' },
+      { name: 'mode', label: 'Width and length mean', type: 'select', value: 'face', options: [['face', 'Width across the road side · length = depth (by facing)'], ['plan', 'Width = East–West · length = North–South (as on plan)']], full: true },
+      { name: 'anchor', label: 'Keep fixed', type: 'select', value: 'sw', options: [['sw', 'South-West corner'], ['se', 'South-East corner'], ['nw', 'North-West corner'], ['ne', 'North-East corner'], ['c', 'Centre']], full: true },
+      { name: 'pack', label: 'Neighbouring plots', type: 'select', value: '1', options: [['1', 'Move together – no gaps appear (recommended)'], ['0', 'Leave every plot where it is']], full: true }], ok: 'Apply to all',
+    onOk: async (v) => {
+      v.anchor = v.anchor || 'sw'; v.mode = v.mode || 'face'; const W = v.w === '' ? null : +v.w, H = v.h === '' ? null : +v.h; if ((W === null && H === null) || (W !== null && !(W >= 8)) || (H !== null && !(H >= 8))) { toast('Enter a size of at least 8 ft', true); return false; }
+      const rects = new Map(), bad = [];
+      for (const p of list) {
+        const r = E.plotRect(p), ew = r.x1 - r.x0, ns = r.y1 - r.y0, wFace = p.facing === 'North' || p.facing === 'South';
+        let nw = ew, nh = ns;
+        if (v.mode === 'plan') { if (W !== null) nw = W; if (H !== null) nh = H; } else if (wFace) { if (W !== null) nw = W; if (H !== null) nh = H; } else { if (W !== null) nh = W; if (H !== null) nw = H; }
+        const n = { ...r };
+        if (v.anchor === 'c') { const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2; Object.assign(n, { x0: cx - nw / 2, x1: cx + nw / 2, y0: cy - nh / 2, y1: cy + nh / 2 }); }
+        else { if (v.anchor.includes('w')) n.x1 = r.x0 + nw; else n.x0 = r.x1 - nw; if (v.anchor.includes('s')) n.y1 = r.y0 + nh; else n.y0 = r.y1 - nh; }
+        rects.set(p.id, n);
+      }
+      if (v.pack !== '0' && v.anchor !== 'c') {
+        // each plot follows its nearest neighbour on the fixed side, keeping the gap it had before (roads / walkways stay), so shrinking never opens new gaps
+        const orig = new Map(list.map((p) => [p.id, E.plotRect(p)])), EPS = 0.6;
+        const ov = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0)) / Math.max(1e-6, Math.min(a1 - a0, b1 - b0));
+        const pass = (lo, hi, plo, phi, fromLow) => {
+          const order = [...list].sort((p, q) => (fromLow ? 1 : -1) * (orig.get(p.id)[lo] - orig.get(q.id)[lo]));
+          for (const p of order) {
+            const o = orig.get(p.id); let par = null, best = 0;
+            for (const q of list) { if (q === p) continue; const t = orig.get(q.id), side = fromLow ? o[lo] - t[hi] : t[lo] - o[hi]; if (side < -EPS || side > 4) continue; /* only follow touching plots, never across a road */ const k = ov(o[plo], o[phi], t[plo], t[phi]); if (k <= 0.5) continue; if (!par || side < par.side - 0.01 || (Math.abs(side - par.side) <= 0.01 && k > best)) { par = { q, side }; best = k; } }
+            if (!par) continue; const r = rects.get(p.id), pr = rects.get(par.q.id), len = r[hi] - r[lo], gap = Math.max(0, par.side);
+            if (fromLow) { r[lo] = pr[hi] + gap; r[hi] = r[lo] + len; } else { r[hi] = pr[lo] - gap; r[lo] = r[hi] - len; }
+          }
+        };
+        pass('x0', 'x1', 'y0', 'y1', v.anchor.includes('w'));
+        pass('y0', 'y1', 'x0', 'x1', v.anchor.includes('s'));
+      }
+      const e = 0.05, inside = (n, o) => n.x0 >= o.x0 - e && n.x1 <= o.x1 + e && n.y0 >= o.y0 - e && n.y1 <= o.y1 + e;
+      for (const p of list) {
+        const n = rects.get(p.id); let why = null;
+        if (!inside(n, E.plotRect(p))) { why = rectProblem({ x0: n.x0 + 0.1, x1: n.x1 - 0.1, y0: n.y0 + 0.1, y1: n.y1 - 0.1 }, ids); /* 0.1 ft tolerance: plots touching a road edge are valid */ if (!why) { const o = list.find((q) => q.id !== p.id && rects.has(q.id) && E.rectOverlap(n, rects.get(q.id))); if (o) why = `Overlaps plot ${o.plotNumber}`; } }
+        if (why) bad.push(`${p.plotNumber}: ${why}`);
+      }
+      const okList = list.filter((p) => !bad.some((b) => b.startsWith(p.plotNumber + ':')));
+      if (!okList.length) { toast(`Nothing resized – ${bad[0]}`, true); return false; }
+      const fix = (p, f) => { const m = { ...p, ...f }; return { ...f, totalPrice: Math.round(m.area * m.pricePerSqFt), finalPrice: Math.round(m.area * m.pricePerSqFt) - (m.discount || 0) }; };
+      const fwd = [], back = [];
+      for (const p of okList) { const f = fix(p, E.rectToPlotFields(p, rects.get(p.id))), b = {}; for (const k in f) b[k] = clone(p[k] ?? null); fwd.push({ op: 'update', col: 'plots', id: p.id, doc: f }); back.push({ op: 'update', col: 'plots', id: p.id, doc: b }); }
+      await bulk(`Set size on ${okList.length} plots`, fwd, back);
+      toast(`${okList.length} plots resized${bad.length ? ` · ${bad.length} skipped (${bad[0]}${bad.length > 1 ? '…' : ''})` : ''}`, bad.length > 0 && okList.length === 0);
+    } });
+}
 export function splitModal(id) {
   const p = plotById(id); if (!needAdmin()) return; if (p.status !== 'Available') return toast('Only Available plots can be split', true);
   const r = E.plotRect(p);
   modal({ title: `Split plot ${p.plotNumber}`, html: `<p style="margin-top:0">${num(p.area, 1)} sq ft · ${r1n(r.x1 - r.x0)} ft (E–W) × ${r1n(r.y1 - r.y0)} ft (N–S). The plot is cut into separate plots, each with its own number, price and status.</p>`,
-    fields: [{ name: 'parts', label: 'Split into', type: 'select', options: [['2', '2 plots'], ['3', '3 plots'], ['4', '4 plots']] },
+    fields: [{ name: 'parts', label: 'Split into (number of plots, 2–60)', type: 'number', step: '1', value: 2 },
       { name: 'axis', label: 'Cut direction', type: 'select', options: [['x', 'Vertical line(s) – side by side (E–W)'], ['y', 'Horizontal line(s) – front / back (N–S)']], value: (p.facing === 'North' || p.facing === 'South') ? 'x' : 'y' },
       { name: 'ratio', label: 'Custom ratio (optional) e.g. 40:60', ph: 'equal parts', full: true }], ok: 'Split plot',
     onOk: async (v) => {
-      const n = +v.parts; let fracs; if (v.ratio.trim()) { fracs = v.ratio.split(/[:,\/ ]+/).map(Number).filter((x) => x > 0); if (fracs.length !== n) { toast(`Ratio needs ${n} numbers`, true); return false; } }
+      const n = Math.round(+v.parts); if (!(n >= 2 && n <= 60)) { toast('Enter a number between 2 and 60', true); return false; } let fracs; if (v.ratio.trim()) { fracs = v.ratio.split(/[:,\/ ]+/).map(Number).filter((x) => x > 0); if (fracs.length !== n) { toast(`Ratio needs ${n} numbers`, true); return false; } }
       const parts = E.splitPlot(p, n, { axis: v.axis, fracs }).map((x) => ({ ...x, projectId: S.project.id })); const small = parts.find((x) => Math.min(x.width, x.length) < 12);
       if (small) toast(`Note: plot ${small.plotNumber} is only ${small.width} × ${small.length} ft – use Undo if this is too small`);
       await bulk(`Split plot ${p.plotNumber}`, [{ op: 'delete', col: 'plots', id: p.id }, ...parts.map((x) => ({ op: 'create', col: 'plots', doc: x }))], [...parts.map((x) => ({ op: 'delete', col: 'plots', id: x.id })), { op: 'create', col: 'plots', doc: clone(p) }]);

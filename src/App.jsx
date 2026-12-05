@@ -36,10 +36,10 @@ function Shell() {
   const full = active === 'workspace';
   return (
     <div className="flex min-h-screen bg-paper text-slate-800">
-      <aside className={cx('fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0', open ? 'translate-x-0 shadow-2xl' : '-translate-x-full')}>
-        <div className="flex items-center gap-2.5 border-b border-slate-100 px-4 py-4"><span className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-brand-600 to-brand-800 text-gold-400 shadow"><Icon n="map" s={20} /></span><div><div className="font-display text-lg font-semibold leading-tight text-slate-900">PlotWise</div><div className="text-[11px] text-slate-400">Land plotting & sales</div></div></div>
-        <nav className="flex-1 space-y-0.5 overflow-auto p-2.5">{NAV.map(([k, l, ic]) => <button key={k} onClick={() => go(k)} className={cx('flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition', active === k ? 'bg-brand-50 text-brand-800 shadow-[inset_3px_0_0_0] shadow-brand-600' : 'text-slate-600 hover:bg-slate-50')}><Icon n={ic} s={17} />{l}</button>)}</nav>
-        <div className="border-t border-slate-100 p-3 text-[11px] text-slate-400">Public page: <a className="text-brand-700" target="_blank" rel="noreferrer" href={`/project/${S.project.slug}`}>/project/{S.project.slug}</a></div>
+      <aside className={cx('fixed inset-y-0 left-0 z-50 flex w-48 flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0', open ? 'translate-x-0 shadow-2xl' : '-translate-x-full')}>
+        <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2.5"><span className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-brand-600 to-brand-800 text-gold-400 shadow"><Icon n="map" s={16} /></span><div><div className="font-display text-base font-semibold leading-tight text-slate-900">PlotWise</div><div className="text-[10px] text-slate-400">Land plotting & sales</div></div></div>
+        <nav className="flex-1 space-y-px overflow-auto p-1.5">{NAV.map(([k, l, ic]) => <button key={k} onClick={() => go(k)} className={cx('flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition', active === k ? 'bg-brand-50 text-brand-800 shadow-[inset_3px_0_0_0] shadow-brand-600' : 'text-slate-600 hover:bg-slate-50')}><Icon n={ic} s={16} />{l}</button>)}</nav>
+        <div className="border-t border-slate-100 px-3 py-2 text-[10px] text-slate-400"><a className="break-all text-brand-700" target="_blank" rel="noreferrer" href={`/project/${S.project.slug}`}>Public page ↗</a></div>
       </aside>
       {open && <div className="fixed inset-0 z-40 bg-slate-900/30 lg:hidden" onClick={() => setOpen(false)} />}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -49,7 +49,7 @@ function Shell() {
           <div className="ml-auto flex items-center gap-2"><span className="hidden whitespace-nowrap text-xs text-slate-400 sm:inline">Signed in as</span>
             <Select className="w-44" value={S.user.id} onChange={(e) => setUser(e.target.value)}>{S.users.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.role}</option>)}</Select></div>
         </header>
-        <main className={cx('min-w-0 flex-1', full ? 'p-0' : 'p-4 sm:p-6')}><div className={full ? 'h-[calc(100vh-3.6rem)]' : 'mx-auto max-w-[1500px]'}><Page key={S.project.id + r} /></div></main>
+        <main className={cx('min-w-0 flex-1', full ? 'p-0' : 'p-2.5 sm:p-3.5')}><div className={full ? 'h-[calc(100vh-3.6rem)]' : 'mx-auto max-w-[1500px]'}><Page key={S.project.id + r} /></div></main>
       </div>
       <ModalHost /><Toasts />
     </div>

@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STATUS, plotRect, rectCenter, bbox, roadRect } from './engine.js';
+import { siteGeometry } from './siteLayers.js';
 
 const UNIT = new THREE.BoxGeometry(1, 1, 1);
 const ROOF = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4); ROOF.rotateY(Math.PI / 4);
@@ -80,7 +81,7 @@ export function createView3D(el, host) {
     const P = data.project, S = P.settings || {}; bb = bbox([...P.boundary, ...(data.plots || []).map((q) => rectCenter(plotRect(q)))]); C = { x: (bb.minX + bb.maxX) / 2, y: (bb.minY + bb.maxY) / 2 };
     const Wd = bb.maxX - bb.minX, Hd = bb.maxY - bb.minY; SIZE = Math.max(Wd, Hd);
     labelGroup = new THREE.Group(); world.add(labelGroup);
-    lite = (data.plots || []).length > 500; buildGround(P); buildRoads(); buildPlots(S); buildAmenities(); buildGates(); if (S.wall !== false && !lite) buildWall(); if (!lite) { buildSurroundings(P); buildTrees(S); } buildFeatures(); buildPlaces();
+    lite = (data.plots || []).length > 500; buildGround(P); buildRoads(); buildPlots(S); buildAmenities(); buildGates(); if (S.wall !== false && (!lite || S.wall === true || (S.site?.wall && S.site.wall !== 'no'))) buildWall(); buildSite(S); if (!lite) { buildSurroundings(P); buildTrees(S); } buildFeatures(); buildPlaces();
     sun.position.set(SIZE * 0.7, SIZE * 1.05, SIZE * 0.55); sun.target.position.set(0, 0, 0);
     const sc = sun.shadow.camera; sc.left = -SIZE * 0.85; sc.right = SIZE * 0.85; sc.top = SIZE * 0.85; sc.bottom = -SIZE * 0.85; sc.near = 10; sc.far = SIZE * 4; sc.updateProjectionMatrix();
     scene.fog.near = SIZE * 2; scene.fog.far = SIZE * 7; controls.maxDistance = SIZE * 4; camera.far = SIZE * 14; camera.updateProjectionMatrix();
@@ -142,9 +143,9 @@ export function createView3D(el, host) {
     const old = plotObjs.get(p.id); if (old) { clear(old.group); world.remove(old.group); }
     const r = plotRect(p), c = rectCenter(r), dx = r.x1 - r.x0, dz = r.y1 - r.y0, st = STATUS[p.status] || STATUS.Available;
     const g = new THREE.Group(); g.position.set(X(c.x), 0, Z(c.y)); g.rotation.y = ((p.rot || 0) * Math.PI) / 180; g.userData.plotId = p.id; world.add(g);
-    const m = mat(st.c, { roughness: 0.7 }); const slab = box(dx - 1, 0.5, dz - 1, m, 0, 0.25, 0, g); slab.userData.plotId = p.id;
+    const m = mat(st.c, { roughness: 0.7 }); let slab; if (p.poly && p.poly.length === 4) { const sh = new THREE.Shape(p.poly.map((q) => new THREE.Vector2(q.x - c.x, q.y - c.y))); slab = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 0.5, bevelEnabled: false }), m); slab.rotation.x = -Math.PI / 2; g.add(slab); } else slab = box(dx - 1, 0.5, dz - 1, m, 0, 0.25, 0, g); slab.userData.plotId = p.id;
     const NS = p.facing === 'North' || p.facing === 'South', F = NS ? dx : dz, D = NS ? dz : dx, fr = new THREE.Group(); fr.position.y = 0.5; fr.rotation.y = FACE_ROT[p.facing] ?? 0; g.add(fr);
-    const wallOn = p.wall && !lite, houseOn = p.house && S.showHouses !== false && !lite;
+    const wallOn = p.wall && !lite, houseOn = p.house && (p.houseBuilt || (S.showHouses !== false && !lite));
     if (houseOn) buildHouse(fr, p, F, D);
     if (wallOn) buildPlotWall(fr, F, D);
     let lbl = null;
@@ -225,6 +226,26 @@ export function createView3D(el, host) {
   }
   const trees = [];
 
+  // ----------------------------------------------- site progress: street lights + drainage ----
+  let siteCache = null;
+  function buildSite(S) {
+    const st = S.site || {}, wantL = st.lights && st.lights !== 'no', wantD = st.drain && st.drain !== 'no'; if (!wantL && !wantD) return;
+    const key = (data.plots || []).length + ':' + (data.project.boundary || []).length + ':' + (data.plots || []).reduce((a, p) => a + (p.geometry?.[0]?.x || 0), 0).toFixed(0);
+    if (!siteCache || siteCache.key !== key) siteCache = { key, ...siteGeometry(data.plots || [], data.project.boundary) };
+    if (wantD) {
+      const done = st.drain === 'done', pos = [], W = 0.9;
+      siteCache.drains.forEach(([x0, y0, x1, y1]) => { const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1, nx = (-dy / L) * W, ny = (dx / L) * W, a = [X(x0 + nx), 0.45, Z(y0 + ny)], b = [X(x0 - nx), 0.45, Z(y0 - ny)], c = [X(x1 - nx), 0.45, Z(y1 - ny)], d = [X(x1 + nx), 0.45, Z(y1 + ny)]; pos.push(...a, ...b, ...c, ...a, ...c, ...d); });
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: done ? '#2f7fb8' : '#d98b2b', roughness: 0.4, side: THREE.DoubleSide })); m.receiveShadow = true; world.add(m);
+    }
+    if (wantL) {
+      const done = st.lights === 'done', pts = siteCache.lights.filter((_, i) => done || i % 2 === 0), n = pts.length; if (!n) return;
+      const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35, 0.55, 22, 6), mat('#4b535e'), n), lamp = new THREE.InstancedMesh(new THREE.SphereGeometry(1.7, 10, 8), new THREE.MeshStandardMaterial({ color: '#ffe9a8', emissive: done ? '#ffcf4d' : '#6b6b6b', emissiveIntensity: done ? 1.2 : 0.1 }), n), arm = new THREE.InstancedMesh(new THREE.BoxGeometry(5, 0.5, 0.5), mat('#4b535e'), n), M = new THREE.Matrix4();
+      pts.forEach((p, i) => { M.makeTranslation(X(p.x), 11, Z(p.y)); pole.setMatrixAt(i, M); M.makeTranslation(X(p.x) + 2.4, 22.2, Z(p.y)); arm.setMatrixAt(i, M); M.makeTranslation(X(p.x) + 4.6, 21.3, Z(p.y)); lamp.setMatrixAt(i, M); });
+      [pole, arm, lamp].forEach((o) => { o.castShadow = false; world.add(o); });
+    }
+  }
+
   // ----------------------------------------------------------- gates & wall ----
   function buildGates() {
     (data.project.layout?.gates || data.gates || []).forEach((gt) => {
@@ -244,6 +265,7 @@ export function createView3D(el, host) {
       gaps.forEach(([g0, g1]) => { if (g0 > s) segs.push([s, g0]); s = g1; }); if (s < L) segs.push([s, L]);
       segs.forEach(([s0, s1]) => {
         const len = s1 - s0, mid = (s0 + s1) / 2, px = a.x + (dx / L) * mid, py = a.y + (dy / L) * mid, w = new THREE.Group(); w.position.set(X(px), 0, Z(py)); w.rotation.y = Math.atan2(dy, dx); world.add(w);
+        if (data.project.settings?.site?.wall === 'building') w.scale.y = 0.45;
         box(len, 7, 1.2, m, 0, 3.5, 0, w); box(len, 0.8, 1.9, cap, 0, 7.4, 0, w);
         for (let k = 0; k <= Math.ceil(len / 32); k++) { const pxl = -len / 2 + (k * len) / Math.ceil(len / 32); box(2, 8.4, 2, cap, pxl, 4.2, 0, w); }
       });

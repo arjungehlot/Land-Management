@@ -51,16 +51,25 @@ export function buildLayout(V, opts = {}) {
   // 2. plot-number texts
   const ids = V.texts.filter((t) => ID.test(t.s) && t.w < 14);
   if (!ids.length) { const e = new Error('No plot numbers (like “A/01”) found as text in this PDF. It may be a scanned image — export the layout from CAD as a vector PDF.'); e.status = 422; throw e; }
+  // spatial index of wall segments → local wall direction (text angle is only approximate on angled blocks)
+  const GC = 40, sgrid = new Map(); segs.forEach((g, i) => { const k = Math.floor((g[0] + g[2]) / 2 / GC) + ',' + Math.floor((g[1] + g[3]) / 2 / GC); (sgrid.get(k) || sgrid.set(k, []).get(k)).push(i); });
+  const wallDeg = (t) => {
+    const gx = Math.floor(t.cx / GC), gy = Math.floor(t.cy / GC), bins = new Float64Array(180); let tot = 0;
+    for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (const i of sgrid.get(x + ',' + y) || []) { const g = segs[i], mx = (g[0] + g[2]) / 2 - t.cx, my = (g[1] + g[3]) / 2 - t.cy; if (mx * mx + my * my > 900) continue;
+      const L = Math.hypot(g[2] - g[0], g[3] - g[1]); let a = (Math.atan2(g[3] - g[1], g[2] - g[0]) * RAD) % 90; if (a < 0) a += 90; bins[Math.round(a * 2) % 180] += L; tot += L; }
+    if (!tot) return null; let b = 0; for (let i = 1; i < 180; i++) if (bins[i] > bins[b]) b = i; return b / 2;   // 0..90
+  };
+  const refine = (t) => { const td = t.ang * RAD, wd = wallDeg(t); if (wd === null) return Math.round(td * Q); let best = td, bd = 1e9; for (let m = -4; m <= 4; m++) { const c = wd + 90 * m, d = Math.abs(c - td); if (d < bd) { bd = d; best = c; } } return bd <= 9 ? Math.round(best * Q) : Math.round(td * Q); };
   const frames = new Map(); // angle (half-degrees) -> wall lines in that rotated frame
   const frame = (k) => {
     if (frames.has(k)) return frames.get(k); const deg = k / Q, r = -deg / RAD, c = Math.cos(r), s = Math.sin(r), H = [], Vs = [];
     for (const g of segs) { const ax = g[0]*c - g[1]*s, ay = g[0]*s + g[1]*c, bx = g[2]*c - g[3]*s, by = g[2]*s + g[3]*c, dx = bx - ax, dy = by - ay;
-      const tl = 0.05 + 0.012 * Math.hypot(dx, dy); if (Math.abs(dy) < tl && Math.abs(dx) > 0.8) H.push([Math.min(ax, bx), Math.max(ax, bx), (ay + by) / 2]); else if (Math.abs(dx) < tl && Math.abs(dy) > 0.8) Vs.push([Math.min(ay, by), Math.max(ay, by), (ax + bx) / 2]); }
+      const tl = 0.06 + 0.015 * Math.hypot(dx, dy); if (Math.abs(dy) < tl && Math.abs(dx) > 0.8) H.push([Math.min(ax, bx), Math.max(ax, bx), (ay + by) / 2]); else if (Math.abs(dx) < tl && Math.abs(dy) > 0.8) Vs.push([Math.min(ay, by), Math.max(ay, by), (ax + bx) / 2]); }
     const o = { H, V: Vs, c, s, deg }; frames.set(k, o); return o;
   };
   const cells = new Map();
   for (const t of ids) {
-    const k = ang(t), F = frame(k), d = F.deg, qx = t.cx * F.c - t.cy * F.s, qy = t.cx * F.s + t.cy * F.c;
+    const k = refine(t), F = frame(k), d = F.deg, qx = t.cx * F.c - t.cy * F.s, qy = t.cx * F.s + t.cy * F.c;
     let top = 1e9, bot = -1e9, lft = -1e9, rgt = 1e9; const tol = 0.4;
     for (const h of F.H) if (h[0] - tol <= qx && qx <= h[1] + tol) { if (h[2] > qy && h[2] < top) top = h[2]; else if (h[2] < qy && h[2] > bot) bot = h[2]; }
     for (const v of F.V) if (v[0] - tol <= qy && qy <= v[1] + tol) { if (v[2] > qx && v[2] < rgt) rgt = v[2]; else if (v[2] < qx && v[2] > lft) lft = v[2]; }
@@ -82,43 +91,52 @@ export function buildLayout(V, opts = {}) {
   let scale = opts.scale || med(ratios); if (!scale) { scale = 1; warn.push('No sizes like 30\'x50\' found — scale unknown, assuming 1 pt = 1 ft.'); }
   // 5. build plots
   const plots = [], seen = new Set();
+  const pieces = [];   // a cell holding k plot numbers (divider line missing) is cut into k equal strips along its long side
   for (const c of list) {
+    const uniq = []; for (const t of c.ids) if (!uniq.some((u) => u.s === t.s)) uniq.push(t);
+    const nDims = c.words.filter((w2) => parseDim(w2)).length;
+    if (uniq.length >= 2 && nDims === 1) { const cx0 = (c.lft + c.rgt) / 2, cy0 = (c.bot + c.top) / 2; uniq.sort((a, b) => Math.hypot(a.cx * c.F.c - a.cy * c.F.s - cx0, a.cx * c.F.s + a.cy * c.F.c - cy0) - Math.hypot(b.cx * c.F.c - b.cy * c.F.s - cx0, b.cx * c.F.s + b.cy * c.F.c - cy0)); uniq.length = 1; }   // one printed size = one plot
+    if (uniq.length < 2) { pieces.push({ ...c, ids: uniq }); continue; }
+    const alongX = c.rgt - c.lft >= c.top - c.bot, F = c.F, key = (t) => (alongX ? t.cx * F.c - t.cy * F.s : t.cx * F.s + t.cy * F.c), sorted = [...uniq].sort((a, b) => key(a) - key(b)), n = sorted.length;
+    sorted.forEach((t, i) => { const lo = alongX ? c.lft + ((c.rgt - c.lft) * i) / n : c.bot + ((c.top - c.bot) * i) / n, hi = alongX ? c.lft + ((c.rgt - c.lft) * (i + 1)) / n : c.bot + ((c.top - c.bot) * (i + 1)) / n;
+      const L = alongX ? c.lft : c.bot, R2 = alongX ? c.rgt : c.top; void L; void R2; const x0 = alongX ? lo : c.lft, x1 = alongX ? hi : c.rgt, y0 = alongX ? c.bot : lo, y1 = alongX ? c.top : hi;
+      const inv = (x, y) => [x * F.c + y * F.s, -x * F.s + y * F.c];
+      pieces.push({ deg: c.deg, w: x1 - x0, h: y1 - y0, corners: [inv(x0, y0), inv(x1, y0), inv(x1, y1), inv(x0, y1)], ids: [t], F, lft: x0, rgt: x1, top: y1, bot: y0, words: V.texts.filter((u) => { const qx = u.cx * F.c - u.cy * F.s, qy = u.cx * F.s + u.cy * F.c; return qx > x0 && qx < x1 && qy > y0 && qy < y1; }).map((u) => u.s), split: true }); });
+  }
+  for (const c of pieces) {
     const idt = c.ids[0], m = idt.s.match(ID), blk = m[1].toUpperCase(), num = m[2].replace(/\s/g, '').toUpperCase();
     const pre = c.words.find((s) => /^(VALLEY|GRAND|GREEN|GRAND VILLA|VILLA|G\.S\.?)$/i.test(s)) || (c.words.some((s) => /VALLEY/i.test(s)) ? 'VALLEY' : '');
     let nameKey = (pre ? pre.toUpperCase() + ' ' : '') + blk + '/' + num; if (seen.has(nameKey)) { let k = 2; while (seen.has(nameKey + '#' + k)) k++; nameKey += '#' + k; } seen.add(nameKey);
     let dim = null, yrd = null; for (const s of c.words) { dim = dim || parseDim(s); const y = s.match(/^([\d,.]+)\s*(YRD|GAZ|GAJ)/i); if (y) yrd = parseFloat(y[1].replace(/,/g, '')); }
-    plots.push({ key: nameKey, prefix: pre ? pre.toUpperCase() : '', block: blk, no: num, label: (pre ? pre.toUpperCase() + ' ' : '') + blk + '/' + num, w: c.w / scale, d: c.h / scale, deg: c.deg, dim, yards: yrd, px: c.corners });
+    plots.push({ lp: [idt.cx, idt.cy], split: !!c.split, key: nameKey, prefix: pre ? pre.toUpperCase() : '', block: blk, no: num, label: (pre ? pre.toUpperCase() + ' ' : '') + blk + '/' + num, w: c.w / scale, d: c.h / scale, deg: c.deg, dim, yards: yrd, px: c.corners });
   }
   return { plots, scale, warn, idCount: ids.length, texts: V.texts.length, segs: segs.length, W: V.W, H: V.H };
 }
 
 // ---- to app format: feet, y-up, one rotated rect per plot --------------------------------------------------
-const hull = (pts) => {
-  const P = [...pts].sort((a, b) => a.x - b.x || a.y - b.y), cr = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x), lo = [], up = [];
-  for (const p of P) { while (lo.length >= 2 && cr(lo.at(-2), lo.at(-1), p) <= 0) lo.pop(); lo.push(p); }
-  for (const p of [...P].reverse()) { while (up.length >= 2 && cr(up.at(-2), up.at(-1), p) <= 0) up.pop(); up.push(p); }
-  return lo.slice(0, -1).concat(up.slice(0, -1));
-};
-const grow = (poly, m) => { const c = poly.reduce((a, p) => ({ x: a.x + p.x / poly.length, y: a.y + p.y / poly.length }), { x: 0, y: 0 }); return poly.map((p) => { const d = Math.hypot(p.x - c.x, p.y - c.y) || 1; return { x: p.x + ((p.x - c.x) / d) * m, y: p.y + ((p.y - c.y) / d) * m }; }); };
+import { finishLayout } from './src/lib/layoutFinish.js';
 export function toApp(L) {
   const all = L.plots.flatMap((p) => p.px); const minX = Math.min(...all.map((q) => q[0])), maxY = Math.max(...all.map((q) => q[1])), s = L.scale, r1 = (v) => Math.round(v * 10) / 10;
+  let rescued = 0;
   const plots = L.plots.map((p) => {
-    const q = p.px.map((c) => ({ x: (c[0] - minX) / s, y: (maxY - c[1]) / s })), cx = q.reduce((a, c) => a + c.x, 0) / 4, cy = q.reduce((a, c) => a + c.y, 0) / 4;
-    let w = p.w, d = p.d, rot = -p.deg; rot = ((rot % 180) + 180) % 180; if (rot > 90) rot -= 180; if (Math.abs(rot) < 0.6) rot = 0;
+    const q = p.px.map((c) => ({ x: (c[0] - minX) / s, y: (maxY - c[1]) / s }));
+    let cx = q.reduce((a, c) => a + c.x, 0) / 4, cy = q.reduce((a, c) => a + c.y, 0) / 4;
+    let w = p.w, d = p.d, rot = -p.deg;
+    if (p.dim) { const a = [w, d].sort((x, y) => x - y), b = [...p.dim].sort((x, y) => x - y); if (!(Math.abs(a[0] - b[0]) < 1.5 && Math.abs(a[1] - b[1]) < 2.5)) { rescued++; cx = (p.lp[0] - minX) / s; cy = (maxY - p.lp[1]) / s; const wide = w >= d; w = wide ? b[1] : b[0]; d = wide ? b[0] : b[1]; } } rot = ((rot % 180) + 180) % 180; if (rot > 90) rot -= 180; if (Math.abs(rot) < 0.6) rot = 0;
     // snap to the sizes printed on the drawing when they agree with the geometry
     if (p.dim) { const a = [w, d].sort((x, y) => x - y), b = [...p.dim].sort((x, y) => x - y); if (Math.abs(a[0] - b[0]) < 1.5 && Math.abs(a[1] - b[1]) < 2.5) { const wide = w >= d; w = wide ? b[1] : b[0]; d = wide ? b[0] : b[1]; } }
     const area = p.yards ? Math.round(p.yards * 9 * 10) / 10 : r1(w * d);
     return { plotNumber: p.label, block: (p.prefix ? p.prefix + ' ' : '') + p.block, area, width: r1(w), length: r1(d), dimensions: { width: r1(w), length: r1(d) },
       geometry: [{ x: cx - w / 2, y: cy - d / 2 }, { x: cx + w / 2, y: cy - d / 2 }, { x: cx + w / 2, y: cy + d / 2 }, { x: cx - w / 2, y: cy + d / 2 }], rot: r1(rot), facing: 'North', corner: false, roadFacing: false, printedSize: p.dim ? `${p.dim[0]}x${p.dim[1]}` : '' };
   });
-  const boundary = grow(hull(plots.flatMap((p) => { const a = (p.rot * Math.PI) / 180, c = { x: (p.geometry[0].x + p.geometry[2].x) / 2, y: (p.geometry[0].y + p.geometry[2].y) / 2 }, co = Math.cos(a), si = Math.sin(a); return p.geometry.map((g) => ({ x: c.x + (g.x - c.x) * co - (g.y - c.y) * si, y: c.y + (g.x - c.x) * si + (g.y - c.y) * co })); })), 15).map((p) => ({ x: r1(p.x), y: r1(p.y) }));
-  const sizes = {}; plots.forEach((p) => { const k = `${p.dimensions.width}x${p.dimensions.length}`; sizes[k] = (sizes[k] || 0) + 1; });
-  const blocks = {}; plots.forEach((p) => { blocks[p.block] = (blocks[p.block] || 0) + 1; });
+  const { boundary, unknownFacing, sizes, blocks } = finishLayout(plots);
   const warnings_ = [...L.warn], warnings = warnings_;
   const missed = L.idCount - L.plots.length; if (missed > 0) warnings_.push(`${missed} plot numbers in the PDF could not be matched to a closed plot outline (angled or irregular plots, villas, shops). Add them later with the plan tools.`);
   const dupes = L.plots.filter((p) => p.key.includes('#')).length;
   if (dupes) warnings.push(`${dupes} plots share a number with another plot (e.g. repeated blocks) and were kept as “#2”.`);
-  warnings.push('Road, facing and corner details are not in a PDF, so facing is set to North and roads are not drawn. Parks / amenities were not imported.');
-  return { plots, boundary, scale: s, sizes: Object.entries(sizes).sort((a, b) => b[1] - a[1]).slice(0, 8), blocks: Object.keys(blocks).length, warnings };
+  if (rescued) warnings.push(`${rescued} plots on angled blocks had unclear outlines — their size comes from the printed size and their position from the plot number label.`);
+  if (unknownFacing) warnings.push(`${unknownFacing} plots are enclosed by other plots on all sides, so their facing is set to North.`);
+  warnings.push('Facing and corner are worked out from the plot positions (not printed in the PDF). Roads and parks/amenities were not imported.');
+  return { plots, boundary, scale: s, sizes, blocks, warnings };
 }
 export async function importPdf(buf) { const V = await readVectors(buf), L = buildLayout(V); const o = toApp(L); o.stats = { pdfTexts: V.texts.length, pdfShapes: V.polys.length, pages: V.pages }; return o; }

@@ -30,3 +30,7 @@ Lands → **Import PDF**. Drop the architect's vector PDF (plot numbers and size
 The server reads every plot number (e.g. `VALLEY B/01`), finds the plot outline around it, calibrates the scale from the printed sizes (`30'x50'`) and builds the land: 2D plan, 3D model, statuses, buyers, payments — all the normal tools work on it.
 Needs `npm install` (adds `pdfjs-dist`). Layouts with more than 500 plots use a lighter 3D view (plain coloured plots, no houses/labels) so the browser stays fast.
 Not read from a PDF: roads, plot facing, corner flags, parks/amenities, villa/shop plots without a `A/01`-style number.
+
+## Import from a picture (paste or file)
+On **Lands → Import** you can drop a layout **PDF or picture** (PNG, JPG, WebP, GIF, BMP, AVIF…) or copy any picture and press **Ctrl+V** on the page.
+Pictures are read in the browser: plot-shaped regions become plots, sizes are scaled from the "typical plot size" you enter, and – if `AI_API_KEY` is set – the plot numbers printed on the picture are read by AI (`/api/import/labels`, key stays on the server). Without AI the plots are numbered A-01, A-02 … Picture import is approximate; vector PDFs stay the exact route.

@@ -59,3 +59,10 @@ export const TASKS = {
     return { insights: (parse(out) || {}).insights || [] };
   },
 };
+
+// reads the plot numbers printed on one tile of a layout picture (vision). Returns [{t,x,y}] with x,y as fractions 0..1 of the tile.
+export async function readLabels(buf, mime = 'image/jpeg') {
+  const out = await chat({ json: true, max: 2500, temperature: 0, system: 'You read plot numbers from a residential land layout drawing. Return ONLY JSON {"labels":[{"t":"plot number exactly as printed","x":0.0,"y":0.0}]} where x,y are the centre of that number as fractions (0-1) of the image width and height (y from the top). Include only plot numbers (e.g. 12, A-07, B/14), never road names, sizes like 30x60, areas or compass letters. Skip text that is cut off at the image edge. If none are visible return {"labels":[]}.',
+    user: [{ type: 'text', text: 'List every plot number visible in this tile.' }, { type: 'image_url', image_url: { url: `data:${mime};base64,${buf.toString('base64')}`, detail: 'high' } }] });
+  const o = parse(out) || {}; return (Array.isArray(o.labels) ? o.labels : []).map((l) => ({ t: String(l.t ?? '').slice(0, 14), x: +l.x, y: +l.y })).filter((l) => l.t && l.x >= 0 && l.x <= 1 && l.y >= 0 && l.y <= 1).slice(0, 400);
+}

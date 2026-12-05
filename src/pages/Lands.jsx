@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useStore, S, num, short, api, loadProject, emit, isAdmin } from '../lib/store.js';
+import { useStore, S, num, short, api, loadProject, emit, isAdmin, confirmBox, toast } from '../lib/store.js';
 import { drawThumb } from '../lib/view2d.js';
 import { Button, Icon, PageHead, Chip, Empty, cx } from '../components/ui.jsx';
 import { go } from '../lib/router.js';
@@ -10,9 +10,10 @@ const sold = (pl) => pl.filter((p) => ['Sold', 'Booked'].includes(p.status));
 function Thumb({ p }) {
   const ref = useRef(null);
   useEffect(() => { if (ref.current) drawThumb(ref.current, { boundary: p.boundary, plots: p.plots, roads: p.roads, amenities: p.amenities }, 340, 190); }, [p]);
-  return <canvas ref={ref} className="block w-full cursor-pointer" />;
+  return <div className="flex h-[118px] cursor-pointer items-center justify-center bg-gradient-to-br from-slate-100 to-slate-50 p-1"><canvas ref={ref} className="block max-h-full max-w-full rounded object-contain" /></div>;
 }
 
+const short2 = (a) => (a >= 43560 ? (a / 43560).toFixed(2) + ' ac' : num(a) + ' ft²');
 export default function Lands() {
   useStore(); const [all, setAll] = useState(null);
   useEffect(() => { api.get('/portfolio').then((a) => setAll(a.filter((p) => p.status !== 'archived'))); }, []);
@@ -28,27 +29,41 @@ export default function Lands() {
           {isAdmin() && <Button v="gold" onClick={() => go('lands/new')}><Icon n="plus" s={15} />Add land</Button>}
         </div>
       </PageHead>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fill,minmax(205px,1fr))' }}>
         {all.map((p) => {
           const n = p.plots.length, cnt = {}; p.plots.forEach((x) => (cnt[x.status] = (cnt[x.status] || 0) + 1));
           const val = p.plots.filter((x) => x.status === 'Sold').reduce((a, x) => a + (x.finalPrice || 0), 0), avg = n ? p.plots.reduce((a, x) => a + x.area, 0) / n : 0, cur = p.id === S.project.id;
+          const pct = n ? Math.round((sold(p.plots).length / n) * 100) : 0;
+          const del = () => {
+            if (all.length < 2) return toast('Keep at least one land – add another before deleting this one', true);
+            confirmBox('Delete this land?', `<b>${p.name}</b> will be deleted forever with its <b>${n}</b> plots, leads, visits and payments. This cannot be undone.${sold(p.plots).length ? `<br><br><span style="color:#dc2626">⚠ ${sold(p.plots).length} plots are sold / booked.</span>` : ''}`, 'Delete forever', async () => {
+              await api.del('/projects/' + p.id); setAll((a) => a.filter((x) => x.id !== p.id));
+              await loadProject(p.id === S.project.id ? null : S.project.id); emit('layout'); toast(`${p.name} deleted`);
+            });
+          };
           return (
-            <div key={p.id} className={cx('overflow-hidden rounded-2xl border bg-white shadow-sm transition hover:shadow-md', cur ? 'border-brand-400 ring-1 ring-brand-200' : 'border-slate-200')}>
-              <div onClick={() => open(p.id, 'workspace')}><Thumb p={p} /></div>
-              <div className="space-y-2.5 p-4">
-                <div className="flex items-center gap-2"><h3 className="font-display text-base font-semibold text-slate-900">{p.name}</h3>{cur && <Chip className="border-brand-200 bg-brand-50 text-brand-700">open</Chip>}</div>
-                <div className="flex items-center gap-1 text-xs text-slate-500"><Icon n="pin" s={12} />{p.location?.address || '—'}</div>
-                <div className="grid grid-cols-3 gap-2 text-xs">
-                  {[['Land', num(p.totalArea) + ' ft²'], ['Plots', n || '—'], ['Avg plot', n ? num(avg) + ' ft²' : '—']].map(([l, v]) => <div key={l} className="rounded-lg bg-slate-50 p-2"><div className="text-[10px] uppercase tracking-wide text-slate-400">{l}</div><b className="text-sm text-slate-800">{v}</b></div>)}
+            <div key={p.id} className={cx('group relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg', cur ? 'border-brand-400 ring-1 ring-brand-200' : 'border-slate-200')}>
+              <div className="relative" onClick={() => open(p.id, 'workspace')}>
+                <Thumb p={p} />
+                <span className="absolute left-1.5 top-1.5 rounded-full bg-white/90 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-600 shadow-sm">{n ? pct + '% sold' : 'Not divided'}</span>
+                {cur && <span className="absolute right-1.5 top-1.5 rounded-full bg-brand-700 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-sm">● Open</span>}
+              </div>
+              <div className="flex flex-1 flex-col gap-1.5 p-2.5">
+                <div><h3 className="truncate font-display text-[13px] font-semibold text-slate-900" title={p.name}>{p.name}</h3>
+                  <div className="flex items-center gap-1 text-[10.5px] text-slate-400"><Icon n="pin" s={10} /><span className="truncate">{p.location?.address || 'No address'}</span></div></div>
+                <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-lg bg-slate-50 py-1.5 text-center">
+                  {[['Land', short2(p.totalArea)], ['Plots', n || '—'], ['Avg', n ? num(avg) : '—']].map(([l, v]) => <div key={l} className="px-1"><div className="text-[9px] font-semibold uppercase tracking-wide text-slate-400">{l}</div><b className="text-[11.5px] text-slate-800">{v}</b></div>)}
                 </div>
-                {n ? <>
-                  <div className="flex h-2 overflow-hidden rounded-full bg-slate-100">{Object.keys(SC).map((k) => <i key={k} style={{ width: ((cnt[k] || 0) / n) * 100 + '%', background: SC[k] }} />)}</div>
-                  <div className="text-xs text-slate-500">{sold(p.plots).length} of {n} sold / booked · revenue <b className="text-slate-800">{short(val)}</b></div>
-                </> : <div className="text-xs text-amber-600">Not divided into plots yet</div>}
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <Button size="sm" v="pri" onClick={() => open(p.id, 'workspace')}>Open plan</Button>
-                  <Button size="sm" onClick={() => open(p.id, 'map')}><Icon n="globe" s={13} />On map</Button>
-                  {isAdmin() && <><Button size="sm" onClick={() => open(p.id, 'design')}>Edit design</Button><Button size="sm" v="gold" onClick={() => open(p.id, 'planner')}>{n ? 'Re-divide' : 'Divide'}</Button></>}
+                {n ? <div>
+                  <div className="flex h-1.5 overflow-hidden rounded-full bg-slate-100">{Object.keys(SC).map((k) => <i key={k} style={{ width: ((cnt[k] || 0) / n) * 100 + '%', background: SC[k] }} />)}</div>
+                  <div className="mt-1 flex justify-between text-[10.5px] text-slate-500"><span>{sold(p.plots).length}/{n} sold / booked</span><b className="text-slate-800">{short(val)}</b></div>
+                </div> : <div className="text-[10.5px] text-amber-600">Divide this land into plots to start selling</div>}
+                <div className="mt-auto flex items-center gap-1 pt-1 [&_button]:!px-1.5 [&_button]:!py-1 [&_button]:!text-[10.5px] [&_svg]:!h-3 [&_svg]:!w-3">
+                  <Button size="sm" v="pri" className="flex-1" onClick={() => open(p.id, 'workspace')}>Open</Button>
+                  <Button size="sm" title="Show on map" onClick={() => open(p.id, 'map')}><Icon n="globe" s={13} /></Button>
+                  {isAdmin() && <><Button size="sm" title="Edit design" onClick={() => open(p.id, 'design')}><Icon n="edit" s={13} /></Button>
+                    <Button size="sm" v="gold" title={n ? 'Re-divide into plots' : 'Divide into plots'} onClick={() => open(p.id, 'planner')}>{n ? 'Re-divide' : 'Divide'}</Button>
+                    <Button size="sm" v="danger" title="Delete this land" onClick={del}><Icon n="trash" s={13} /></Button></>}
                 </div>
               </div>
             </div>

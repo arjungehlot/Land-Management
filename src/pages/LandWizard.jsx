@@ -9,11 +9,25 @@ import { layoutDocs } from '../lib/pricing.js';
 import { drawLayout } from '../lib/mapOverlay.js';
 import { Button, Card, Icon, PageHead, Field, Input, Select, Chip, Tabs, Empty } from '../components/ui.jsx';
 import MapCanvas from '../components/MapCanvas.jsx';
+import LayoutEditor from '../components/LayoutEditor.jsx';
 import { go } from '../lib/router.js';
+
+const bestId = (vs) => vs.reduce((a, v) => (!a || v.L.score > a.L.score ? v : a), null).id;
+function FormatThumb({ v, B, on, onPick, best }) {
+  const c = useRef(null);
+  useEffect(() => { if (c.current) drawThumb(c.current, { boundary: B, plots: v.L.plots, roads: v.L.roads, amenities: v.L.amenities }, 300, 200); }, [v, B]);
+  return (
+    <button onClick={onPick} className={'rounded-xl border-2 p-1.5 text-left transition ' + (on ? 'border-brand-700 bg-brand-50 shadow' : 'border-slate-200 hover:border-slate-300')}>
+      <canvas ref={c} className="w-full rounded-lg" />
+      <div className="mt-1 flex items-center gap-1.5 px-0.5"><b className="text-xs text-slate-800">{v.label}</b>{best && <span className="rounded bg-gold-500/20 px-1 text-[9px] font-bold text-amber-700">BEST FIT</span>}<span className="flex-1" /><span className="text-[11px] font-semibold text-slate-600">{v.L.plots.length} plots</span></div>
+      <div className="px-0.5 text-[10px] leading-tight text-slate-400">{v.sub}</div>
+    </button>
+  );
+}
 
 export default function LandWizard() {
   useStore();
-  const [f, setF] = useState({ name: 'Sharma Nagar Phase 2', address: '', src: 'map', area: 50000, unit: 'sqft', aspect: 1.5, pts: '0,0\n300,0\n300,170\n150,230\n0,170', basePrice: 1850, divBy: 'size', divVal: 1000, roadWidth: 20, parkPct: 8, clubPct: 3, mixed: true });
+  const [f, setF] = useState({ name: 'Sharma Nagar Phase 2', address: '', src: 'map', area: 50000, unit: 'sqft', aspect: 1.5, pts: '0,0\n300,0\n300,170\n150,230\n0,170', basePrice: 1850, divBy: 'size', divVal: 1000, roadWidth: 20, parkPct: 8, clubPct: 3, parkingPct: 3, tankPct: 2, mixed: true });
   const set = (k, v) => { setF((x) => ({ ...x, [k]: v })); setPv(null); };
   const [pv, setPv] = useState(null), [busy, setBusy] = useState(false), [ringArea_, setRingArea] = useState(0), [file, setFile] = useState(null), [q, setQ] = useState('');
   const M = useRef({}), cv = useRef(null), ringRef = useRef([]);
@@ -39,19 +53,25 @@ export default function LandWizard() {
     if (f.src === 'pts') { const pts = f.pts.split(/\n/).map((l) => l.trim().split(/[,\s]+/).map(Number)).filter((a) => a.length >= 2 && a.every(Number.isFinite)).map(([x, y]) => ({ x, y })); if (pts.length < 3) throw new Error('Enter at least 3 corners'); const b = E.bbox(pts); return { boundary: pts.map((p) => ({ x: E.r1(p.x - b.minX), y: E.r1(p.y - b.minY) })) }; }
     if (!file) throw new Error('Choose a GeoJSON or KML file'); return parseGeoFile(await file.text(), file.name);
   };
-  const params = (B) => { const A = E.polyArea(B), byCount = f.divBy === 'count', req = byCount ? Math.max(2, Math.round(+f.divVal)) : Math.max(2, Math.round((A * 0.5) / Math.max(150, +f.divVal))); return { requiredPlots: req, plotArea: byCount ? Math.round((A * 0.5) / req) : +f.divVal, roadWidth: +f.roadWidth || 20, parkPct: +f.parkPct || 0, clubPct: +f.clubPct || 0, mixed: f.mixed }; };
+  const params = (B) => { const A = E.polyArea(B), byCount = f.divBy === 'count', req = byCount ? Math.max(2, Math.round(+f.divVal)) : Math.max(2, Math.round((A * 0.5) / Math.max(150, +f.divVal))); return { requiredPlots: req, plotArea: byCount ? Math.round((A * 0.5) / req) : +f.divVal, roadWidth: +f.roadWidth || 20, parkPct: +f.parkPct || 0, clubPct: +f.clubPct || 0, parkingPct: +f.parkingPct || 0, tankPct: +f.tankPct || 0, mixed: f.mixed }; };
 
+  const showOnMap = (G, L) => { const m = M.current; if (G.geo && m.map && f.src === 'map') { m.overlay?.clear(); m.overlay = drawLayout(m.L, m.map, G.geo, { boundary: G.boundary, plots: L.plots, roads: L.roads, amenities: L.amenities, gates: (L.gates || []).map((g) => ({ ...g })) }); } };
   const preview = async () => {
     setBusy(true); await new Promise((r) => setTimeout(r, 30));
     try {
-      const G = await getBoundary(), P = params(G.boundary), L = E.generateLayout(G.boundary, P);
-      setPv({ ...G, P, L });
-      const m = M.current;
-      if (f.src === 'map' && m.map) { m.overlay?.clear(); m.overlay = drawLayout(m.L, m.map, G.geo, { boundary: G.boundary, plots: L.plots, roads: L.roads, amenities: L.amenities, gates: L.gates.map((g) => ({ ...g })) }); m.overlay.fit(); }
+      const G = await getBoundary(), P = params(G.boundary), variants = [];
+      for (const st of E.LAYOUT_STYLES) { variants.push({ ...st, L: E.generateLayout(G.boundary, { ...P, style: st.id }) }); await new Promise((r) => setTimeout(r, 0)); }
+      const first = variants.reduce((a, v) => (!a || v.L.score > a.L.score ? v : a), null);   // start on the best scoring format
+      setPv({ ...G, P, variants, styleId: first.id, L: clone(first.L), hist: [] });
+      showOnMap(G, first.L); if (f.src === 'map' && M.current.overlay) M.current.overlay.fit();
     } catch (e) { toast(e.message, true); }
     setBusy(false);
   };
-  useEffect(() => { if (pv && cv.current) drawThumb(cv.current, { boundary: pv.boundary, plots: pv.L.plots, roads: pv.L.roads, amenities: pv.L.amenities }, 560, 360); }, [pv]);
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const pickStyle = (id) => { const v = pv.variants.find((q) => q.id === id); setPv({ ...pv, styleId: id, L: clone(v.L), hist: [] }); showOnMap(pv, v.L); };
+  const editL = (L2) => { setPv((x) => ({ ...x, L: L2, hist: [...x.hist.slice(-29), x.L] })); showOnMap(pv, L2); };
+  const undoL = () => { if (!pv?.hist.length) return; const L2 = pv.hist[pv.hist.length - 1]; setPv({ ...pv, L: L2, hist: pv.hist.slice(0, -1) }); showOnMap(pv, L2); };
+  const resetL = () => pickStyle(pv.styleId);
 
   const create = async () => {
     if (!pv) return; setBusy(true);
@@ -91,6 +111,9 @@ export default function LandWizard() {
               <Field label="Base rate (₹/sq ft)"><Input type="number" value={f.basePrice} onChange={(e) => set('basePrice', e.target.value)} /></Field>
               <Field label="Garden %"><Input type="number" value={f.parkPct} onChange={(e) => set('parkPct', e.target.value)} /></Field>
               <Field label="Club house %"><Input type="number" value={f.clubPct} onChange={(e) => set('clubPct', e.target.value)} /></Field>
+              <Field label="Parking %"><Input type="number" value={f.parkingPct} onChange={(e) => set('parkingPct', e.target.value)} /></Field>
+              <Field label="Water tank / utility %"><Input type="number" value={f.tankPct} onChange={(e) => set('tankPct', e.target.value)} /></Field>
+              <div className="col-span-2 -mt-1 text-[11px] text-slate-400">Put 0 to leave one out. You get 6 layout formats to choose from, and can move / resize them afterwards.</div>
               <label className="col-span-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={f.mixed} onChange={(e) => set('mixed', e.target.checked)} />Mix of plot sizes</label>
             </div>
           </Card>
@@ -104,8 +127,12 @@ export default function LandWizard() {
             </div>
             <MapCanvas onMap={onMap} className="h-[520px]" />
           </Card> : <Card title="Preview"><div className="text-sm text-slate-400">{pv ? 'Plan preview below.' : 'Press “Preview division” to see how the land is cut.'}</div></Card>}
-          {pv && <Card title="Division preview" action={<div className="flex flex-wrap gap-1.5"><Chip><b className="mr-1">{L.plots.length}</b>plots</Chip><Chip>avg <b className="mx-1">{num(ar.reduce((a, b) => a + b, 0) / ar.length)}</b>ft²</Chip><Chip>{num(Math.min(...ar))}–{num(Math.max(...ar))} ft²</Chip><Chip>land <b className="mx-1">{num(E.polyArea(pv.boundary))}</b>ft²</Chip></div>}>
-            <canvas ref={cv} className="w-full rounded-xl" />{(L.warnings || []).map((w) => <div key={w} className="mt-2 text-xs text-amber-600">⚠ {w}</div>)}
+          {pv && <Card title="Choose a layout format" action={<span className="text-xs text-slate-400">same land, {pv.variants.length} ways to arrange it</span>}>
+            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">{pv.variants.map((v) => <FormatThumb key={v.id} v={v} B={pv.boundary} on={v.id === pv.styleId} onPick={() => pickStyle(v.id)} best={v.id === bestId(pv.variants)} />)}</div>
+          </Card>}
+          {pv && <Card title="Edit the plan" action={<div className="flex flex-wrap gap-1.5"><Chip><b className="mr-1">{L.plots.length}</b>plots</Chip><Chip>avg <b className="mx-1">{num(ar.reduce((a, b) => a + b, 0) / (ar.length || 1))}</b>ft²</Chip><Chip>{num(Math.min(...ar))}–{num(Math.max(...ar))} ft²</Chip><Chip>{L.amenities.length} amenities</Chip><Chip>score <b className="ml-1">{L.score}</b></Chip></div>}>
+            <LayoutEditor L={L} boundary={pv.boundary} onChange={editL} onUndo={undoL} canUndo={pv.hist.length > 0} onReset={resetL} />
+            {(L.warnings || []).map((w) => <div key={w} className="mt-2 text-xs text-amber-600">⚠ {w}</div>)}
           </Card>}
         </div>
       </div>

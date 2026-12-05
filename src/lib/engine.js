@@ -56,6 +56,7 @@ export function plotRect(pl) {
 }
 // real corner points (honours `rot`, degrees counter-clockwise, used by imported / angled plots)
 export function plotCorners(pl) {
+  if (pl.poly && pl.poly.length === 4) return pl.poly;   // imported plots with a real (non-rectangular) outline
   const r = plotRect(pl), c = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }, a = ((pl.rot || 0) * Math.PI) / 180, co = Math.cos(a), si = Math.sin(a);
   return rectToGeom(r).map((p) => ({ x: c.x + (p.x - c.x) * co - (p.y - c.y) * si, y: c.y + (p.x - c.x) * si + (p.y - c.y) * co }));
 }
@@ -203,7 +204,7 @@ function build(boundary, bb, A, P, s, k, ymOff = 0) {
   const aY0 = resTop + 2, aY1 = bb.maxY - sb, amen = [];
   let xl = bb.minX + sb; while (xl < bb.maxX && !rectInPoly({ x0: xl, y0: aY0, x1: xl + 3, y1: aY1 }, boundary, 0)) xl += 1;
   let xr = bb.maxX - sb; while (xr > xl && !rectInPoly({ x0: xr - 3, y0: aY0, x1: xr, y1: aY1 }, boundary, 0)) xr -= 1;
-  const zones = [['parking', 'Parking', P.utilityPct * 0.65], ['garden', 'Central Garden', P.parkPct], ['club', 'Club House', P.clubPct], ['tank', 'Water Tank & Utility', P.utilityPct * 0.35]].filter((z) => z[2] > 0);
+  const zones = [['parking', 'Parking', P.parkingPct ?? P.utilityPct * 0.65], ['garden', 'Central Garden', P.parkPct], ['club', 'Club House', P.clubPct], ['tank', 'Water Tank & Utility', P.tankPct ?? P.utilityPct * 0.35]].filter((z) => z[2] > 0);
   if (aY1 - aY0 > 8 && xr - xl > 40 && zones.length) {
     const gap = 6, tot = zones.reduce((q, z) => q + z[2], 0), avail = xr - xl - gap * (zones.length - 1); let x = xl;
     zones.forEach(([type, name, wt]) => { const wd = (avail * wt) / tot; amen.push({ type, name, rect: { x0: r1(x), y0: r1(aY0), x1: r1(x + wd), y1: r1(aY1) } }); x += wd + gap; });
@@ -248,8 +249,9 @@ export function numberPlots(plots, scheme = 'block', prefix = 'P', start = 1) {
 }
 
 // ============================================================= generator ====
-export function generateLayout(boundary, userParams = {}) {
+function generateCore(boundary, userParams = {}) {
   const P = { ...DEFAULTS, ...userParams };
+  if (P.parkingPct != null || P.tankPct != null) { P.parkingPct = Math.max(0, +P.parkingPct || 0); P.tankPct = Math.max(0, +P.tankPct || 0); P.utilityPct = P.parkingPct + P.tankPct; }   // parking and tank have their own share of the land
   const A = polyArea(boundary), bb = bbox(boundary), req = Math.max(1, Math.round(P.requiredPlots));
   let best = null;
   const tryCfg = (s, k, yo, sf = P.splitFrac) => {
@@ -313,6 +315,78 @@ export function generateLayout(boundary, userParams = {}) {
     meta: { d0: L.d0, s: L.s, blockSize: L.k } };
 }
 
+
+
+// ----------------------------------------------- amenities: place / refresh ----
+export const AMEN_TYPES = [['club', 'Club House'], ['parking', 'Parking'], ['garden', 'Garden / Park'], ['tank', 'Water Tank & Utility']];
+// find the best free spot (inside the land, off the roads and other amenities, over the fewest plots) for an amenity of `area` sq ft
+export function placeAmenity(L, boundary, type, name, area) {
+  const A = Math.max(150, area), asp = type === 'parking' ? 2.2 : 1.5, bb = bbox(boundary), cx = (bb.minX + bb.maxX) / 2, cy = (bb.minY + bb.maxY) / 2;
+  const rs = L.roads.map((r) => r.rect || roadRect(r)), am = L.amenities.map((a) => a.rect), pr = L.plots.map((p) => p.rect || plotRect(p));
+  let best = null;
+  for (const sc of [1, 0.75, 0.55]) {
+    const w = Math.sqrt(A * asp * sc), h = (A * sc) / w, step = Math.max(4, w / 6);
+    for (let x = bb.minX; x + w <= bb.maxX; x += step) for (let y = bb.minY; y + h <= bb.maxY; y += step) {
+      const r = { x0: x, y0: y, x1: x + w, y1: y + h };
+      if (!rectInPoly(r, boundary, 0) || rs.some((q) => rectOverlap(r, q, 1)) || am.some((q) => rectOverlap(r, q, 1))) continue;
+      const ov = pr.reduce((n, q) => n + (rectOverlap(r, q, 1) ? 1 : 0), 0), cost = ov * 1000 + Math.hypot(x + w / 2 - cx, y + h / 2 - cy) * 0.05 + (1 - sc) * 400;
+      if (!best || cost < best.cost) best = { cost, r, ov };
+    }
+    if (best && best.ov === 0) break;
+  }
+  if (!best) return null;
+  const r = { x0: r1(best.r.x0), y0: r1(best.r.y0), x1: r1(best.r.x1), y1: r1(best.r.y1) }, removed = L.plots.filter((p) => rectOverlap(r, p.rect || plotRect(p), 1));
+  return { amenity: { id: uid('amn'), type, name, rect: r, area: Math.round(rectArea(r)) }, removed: removed.map((p) => p.id) };
+}
+
+// ------------------------------------------------ layout formats (styles) ----
+// Each format is the same generator run on a mirrored / turned copy of the land (so the amenity strip and main road move to another side),
+// or with another road system. The result is turned back, so everything stays in the land's own coordinates.
+export const LAYOUT_STYLES = [
+  { id: 'north', label: 'Classic', sub: 'Main road E–W · amenities on the north side' },
+  { id: 'south', label: 'Classic flipped', sub: 'Main road E–W · amenities on the south side' },
+  { id: 'east', label: 'Vertical', sub: 'Main road N–S · amenities on the east side' },
+  { id: 'west', label: 'Vertical flipped', sub: 'Main road N–S · amenities on the west side' },
+  { id: 'compact', label: 'Compact', sub: 'Narrower roads, long blocks · more plots' },
+  { id: 'premium', label: 'Premium', sub: 'Wide roads, short blocks · wider plot fronts' },
+];
+const TX = {
+  south: { f: (p) => ({ x: p.x, y: -p.y }), g: (p) => ({ x: p.x, y: -p.y }) },
+  east: { f: (p) => ({ x: p.y, y: p.x }), g: (p) => ({ x: p.y, y: p.x }) },
+  west: { f: (p) => ({ x: p.y, y: -p.x }), g: (p) => ({ x: -p.y, y: p.x }) },
+};
+const DIRV = { North: { x: 0, y: 1 }, South: { x: 0, y: -1 }, East: { x: 1, y: 0 }, West: { x: -1, y: 0 } };
+const norm = (r) => ({ x0: Math.min(r.x0, r.x1), x1: Math.max(r.x0, r.x1), y0: Math.min(r.y0, r.y1), y1: Math.max(r.y0, r.y1) });
+function turnBack(L, g) {
+  const rr = (r) => { const a = g({ x: r.x0, y: r.y0 }), b = g({ x: r.x1, y: r.y1 }); const n = norm({ x0: a.x, y0: a.y, x1: b.x, y1: b.y }); ['x0', 'x1', 'y0', 'y1'].forEach((k) => (n[k] = Math.round(n[k] * 100) / 100)); return n; };
+  const v0 = g({ x: 0, y: 0 }), vec = (v) => { const q = g(v); return { x: q.x - v0.x, y: q.y - v0.y }; };
+  L.plots.forEach((p) => { p.rect = rr(p.rect); p.geometry = rectToGeom(p.rect); p.facing = dirName(vec(DIRV[p.facing] || { x: 0, y: 1 })); });
+  L.roads.forEach((r) => { r.a = g(r.a); r.b = g(r.b); r.rect = roadRect(r); });
+  L.gates.forEach((q) => { const c = g(q); q.x = c.x; q.y = c.y; q.dir = vec(q.dir); });
+  L.amenities.forEach((a) => { a.rect = rr(a.rect); });
+  return L;
+}
+export function generateLayout(boundary, userParams = {}) {
+  const id = userParams.style || 'north', P = { ...userParams };
+  if (id === 'compact') Object.assign(P, { roadWidth: Math.max(15, (P.roadWidth || 20) * 0.8), mainRoadWidth: 26, secondaryRoadWidth: 12, blockSize: 14, setback: 1 });
+  if (id === 'premium') Object.assign(P, { roadWidth: (P.roadWidth || 20) * 1.25, mainRoadWidth: 40, secondaryRoadWidth: 20, blockSize: 6, ratio: 1.6, setback: 3 });
+  const tx = TX[id];
+  const L = generateCore(tx ? boundary.map(tx.f) : boundary, P);
+  if (tx) turnBack(L, tx.g);
+  L.style = id;
+  // a club / parking / garden / tank that was asked for but did not fit the generated strip is still placed (on the best free spot)
+  const Q = { ...DEFAULTS, ...P }, A = polyArea(boundary), up = (Q.parkingPct != null || Q.tankPct != null) ? [Q.parkingPct || 0, Q.tankPct || 0] : [Q.utilityPct * 0.65, Q.utilityPct * 0.35];
+  let moved = false;
+  for (const [t, pct, nm] of [['club', Q.clubPct, 'Club House'], ['garden', Q.parkPct, 'Central Garden'], ['parking', up[0], 'Parking'], ['tank', up[1], 'Water Tank & Utility']]) {
+    if (!(pct > 0) || L.amenities.some((a) => a.type === t)) continue;
+    const r = placeAmenity(L, boundary, t, nm, (A * pct) / 100); if (!r) { L.warnings.push(`${nm} did not fit – add it by hand`); continue; }
+    if (r.removed.length) { L.plots = L.plots.filter((p) => !r.removed.includes(p.id)); L.warnings.push(`${r.removed.length} plot(s) replaced by ${nm} – move it in the editor if you prefer`); }
+    L.amenities.push(r.amenity); moved = true;
+  }
+  if (moved) L.stats = computeStats(boundary, L.plots, L.roads, L.amenities, A);
+  return L;
+}
+
 // ====================================================== split / merge =====
 export function splitPlot(pl, parts = 2, opt = {}) {
   const r = plotRect(pl), alongX = opt.axis ? opt.axis === 'x' : (pl.facing === 'North' || pl.facing === 'South'), out = [];
@@ -323,7 +397,7 @@ export function splitPlot(pl, parts = 2, opt = {}) {
     const n = alongX ? { ...r, x0: r.x0 + (r.x1 - r.x0) * f0, x1: r.x0 + (r.x1 - r.x0) * f1 } : { ...r, y0: r.y0 + (r.y1 - r.y0) * f0, y1: r.y0 + (r.y1 - r.y0) * f1 };
     ['x0', 'x1', 'y0', 'y1'].forEach((k) => (n[k] = Math.round(n[k] * 100) / 100));
     const w = wFace ? n.x1 - n.x0 : n.y1 - n.y0, d = wFace ? n.y1 - n.y0 : n.x1 - n.x0;
-    out.push({ ...JSON.parse(JSON.stringify(pl)), id: uid('plt'), plotNumber: pl.plotNumber + letter(i), geometry: rectToGeom(n),
+    out.push({ ...JSON.parse(JSON.stringify(pl)), poly: null, rot: 0, id: uid('plt'), plotNumber: pl.plotNumber + letter(i), geometry: rectToGeom(n),
       width: r1(w), length: r1(d), dimensions: { width: r1(w), length: r1(d) }, area: r1(w * d),
       corner: pl.corner && (i === 0 || i === parts - 1), status: 'Available', buyer: null, sales: {}, payment: { paid: 0 }, discount: 0 });
   }
@@ -338,13 +412,13 @@ export function mergePlots(list, force = false) {
   const first = list[0], wFace = first.facing === 'North' || first.facing === 'South';
   const w = wFace ? u.x1 - u.x0 : u.y1 - u.y0, d = wFace ? u.y1 - u.y0 : u.x1 - u.x0;
   const nums = list.map((p) => p.plotNumber);
-  return { ...JSON.parse(JSON.stringify(first)), id: uid('plt'), plotNumber: nums[0] + '/' + nums.slice(1).map((n) => n.split('-').pop()).join('/'),
+  return { ...JSON.parse(JSON.stringify(first)), poly: null, rot: 0, id: uid('plt'), plotNumber: nums[0] + '/' + nums.slice(1).map((n) => n.split('-').pop()).join('/'),
     geometry: rectToGeom(u), width: r1(w), length: r1(d), dimensions: { width: r1(w), length: r1(d) }, area: r1(w * d),
     corner: list.some((p) => p.corner), status: 'Available', buyer: null, sales: {}, payment: { paid: 0 }, discount: 0, wall: list.some((p) => p.wall), house: list.find((p) => p.house)?.house || null };
 }
 export function rectToPlotFields(pl, rect) {
   const wFace = pl.facing === 'North' || pl.facing === 'South', w = wFace ? rect.x1 - rect.x0 : rect.y1 - rect.y0, d = wFace ? rect.y1 - rect.y0 : rect.x1 - rect.x0;
-  return { geometry: rectToGeom(rect), width: r1(w), length: r1(d), dimensions: { width: r1(w), length: r1(d) }, area: r1(w * d) };
+  return { geometry: rectToGeom(rect), width: r1(w), length: r1(d), dimensions: { width: r1(w), length: r1(d) }, area: r1(w * d), poly: null, rot: 0 };   // a resized / moved plot is a plain rectangle again (imported tilted / 4-corner shapes are dropped)
 }
 export function newPlotFrom(tpl, rect, plotNumber) {
   const f = rectToPlotFields(tpl, rect);

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useStore, S, short, num, fdate, api, toast, modal, closeModal, canEdit, isAdmin, derive, plotById, statusFlow, today, notify } from '../lib/store.js';
-import { Button, Icon, PageHead, Avatar, cx } from '../components/ui.jsx';
+import { Button, Icon, Avatar, cx } from '../components/ui.jsx';
 import { go } from '../lib/router.js';
 
 export const LEAD_ST = ['New', 'Contacted', 'Site Visit', 'Negotiation', 'Booked', 'Converted', 'Lost'], SRC = ['Website', 'Walk-in', 'Referral', 'Facebook Ad', 'Google Ads', 'Instagram', 'Hoarding', 'Public Link'];
@@ -19,18 +19,39 @@ function leadModal(l) {
 }
 
 export default function Crm() {
-  useStore(); const [over, setOver] = useState('');
-  const drop = async (e, st) => { e.preventDefault(); setOver(''); const l = S.leads.find((x) => x.id === e.dataTransfer.getData('text/plain')); if (!l || !canEdit()) return; l.status = st; notify(); await api.patch('/leads/' + l.id, { status: st }); };
+  useStore(); const [over, setOver] = useState(''), [q, setQ] = useState(''), [src, setSrc] = useState('');
+  const move = async (l, st) => { if (!l || !canEdit() || l.status === st) return; const was = l.status; l.status = st; notify(); try { await api.patch('/leads/' + l.id, { status: st }); toast(`${l.name} → ${st}`); } catch { l.status = was; notify(); toast('Could not move lead', true); } };
+  const drop = (e, st) => { e.preventDefault(); setOver(''); move(S.leads.find((x) => x.id === e.dataTransfer.getData('text/plain')), st); };
+  const tq = q.trim().toLowerCase(), all = S.leads, list = all.filter((l) => (!src || l.source === src) && (!tq || `${l.name} ${l.phone} ${l.notes || ''} ${plotById(l.interestedPlot)?.plotNumber || ''}`.toLowerCase().includes(tq)));
+  const isNew = (l) => l.status === 'New' && l.createdAt && Date.now() - new Date(l.createdAt).getTime() < 72 * 3600 * 1000;
+  const t0 = today(), open = all.filter((l) => !['Converted', 'Lost'].includes(l.status)), pipe = open.reduce((a, l) => a + (+l.budget || 0), 0), due = open.filter((l) => l.followUp && l.followUp <= t0).length, won = all.filter((l) => ['Booked', 'Converted'].includes(l.status)).length;
+  const Stat = ({ label, value, c }) => <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 ring-1 ring-inset" style={{ background: c + '14', '--tw-ring-color': c + '28' }}><div><div className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-500">{label}</div><div className="font-display text-[15px] font-semibold leading-tight text-slate-900">{value}</div></div></div>;
   return (
-    <div>
-      <PageHead title="Sales CRM" sub={`${S.leads.length} leads · drag cards between columns to update status`}><Button v="gold" disabled={!canEdit()} onClick={() => leadModal(null)}><Icon n="plus" s={15} />New lead</Button></PageHead>
-      <div className="flex gap-3 overflow-x-auto pb-3">{LEAD_ST.map((st) => { const ls = S.leads.filter((l) => l.status === st); return (
-        <div key={st} onDragOver={(e) => { e.preventDefault(); setOver(st); }} onDragLeave={() => setOver('')} onDrop={(e) => drop(e, st)} className={cx('w-64 shrink-0 rounded-2xl border bg-slate-100/70 p-2.5 transition', over === st ? 'border-brand-400 bg-brand-50' : 'border-slate-200')}>
-          <h4 className="mb-2 flex items-center px-1 text-sm font-bold" style={{ color: COL[st] }}>● {st}<span className="ml-auto text-xs text-slate-400">{ls.length}</span></h4>
-          <div className="space-y-2">{ls.map((l) => { const p = plotById(l.interestedPlot); return (
-            <div key={l.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', l.id)} onClick={() => leadModal(l)} className="cursor-pointer rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition hover:shadow-md">
-              <div className="flex items-center gap-2"><Avatar name={l.name} size={28} /><b className="text-sm text-slate-900">{l.name}</b></div><div className="mt-1 text-xs text-slate-400">{l.phone} · {l.source}</div>
-              <div className="mt-2 flex items-center justify-between">{p ? <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-bold text-slate-600">{p.plotNumber}</span> : <span className="text-xs text-slate-400">No plot</span>}<b className="text-sm">{short(l.budget)}</b></div><div className="mt-1 text-[11px] text-slate-400">Follow-up {fdate(l.followUp)}</div></div>); })}</div></div>); })}</div>
+    <div className="mx-auto max-w-[1700px]">
+      <div className="mb-2.5 flex flex-wrap items-center gap-2 [&_button]:!h-8 [&_button]:!py-0 [&_button]:!text-xs">
+        <div className="mr-auto"><h1 className="font-display text-xl font-semibold leading-tight text-slate-900">Sales CRM</h1><p className="text-xs text-slate-500">{all.length} leads · drag cards between columns to update status</p></div>
+        <div className="flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs"><Icon n="search" s={13} className="text-slate-400" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search lead / phone / plot" className="w-40 bg-transparent outline-none placeholder:text-slate-400" /></div>
+        <select value={src} onChange={(e) => setSrc(e.target.value)} className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-600"><option value="">All sources</option>{SRC.map((x) => <option key={x}>{x}</option>)}</select>
+        <Button v="gold" disabled={!canEdit()} onClick={() => leadModal(null)}><Icon n="plus" s={13} />New lead</Button>
+      </div>
+      <div className="mb-2.5 grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <Stat label="Open leads" value={open.length} c="#3b82f6" /><Stat label="Pipeline value" value={short(pipe)} c="#8b5cf6" /><Stat label="Follow-ups due" value={due} c={due ? '#ef4444' : '#16a34a'} /><Stat label="Booked / converted" value={`${won}${all.length ? ' · ' + Math.round((won / all.length) * 100) + '%' : ''}`} c="#16a34a" />
+      </div>
+      {!all.length && <div className="mb-2.5 flex items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-white/70 px-4 py-3 text-sm text-slate-600"><span className="grid h-9 w-9 place-items-center rounded-full bg-brand-50 text-brand-700"><Icon n="users" s={17} /></span><div className="flex-1"><b className="text-slate-900">No leads for {S.project.name} yet.</b> Add your first lead – it will appear in the <b>New</b> column and you can drag it forward as the deal progresses. Leads from the public project page also land here.</div>{canEdit() && <Button v="gold" size="sm" onClick={() => leadModal(null)}><Icon n="plus" s={13} />Add first lead</Button>}</div>}
+      <div className="thin-scroll flex gap-2.5 overflow-x-auto pb-2">{LEAD_ST.map((st) => { const ls = list.filter((l) => l.status === st).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))), sum = ls.reduce((a, l) => a + (+l.budget || 0), 0); return (
+        <div key={st} onDragOver={(e) => { e.preventDefault(); setOver(st); }} onDragLeave={() => setOver('')} onDrop={(e) => drop(e, st)} className={cx('flex w-[236px] shrink-0 flex-col rounded-xl p-2 ring-1 ring-inset transition', over === st ? 'bg-brand-50 ring-brand-300' : 'bg-slate-100/60 ring-slate-200')} style={{ maxHeight: 'calc(100vh - 15rem)', minHeight: 160 }}>
+          <div className="mb-1.5 flex items-center gap-1.5 px-1"><i className="h-2 w-2 rounded-full" style={{ background: COL[st] }} /><b className="text-[12.5px] text-slate-800">{st}</b><span className="rounded-full px-1.5 text-[10.5px] font-bold text-white" style={{ background: COL[st] }}>{ls.length}</span><span className="ml-auto text-[10.5px] font-semibold tabular-nums text-slate-400">{sum ? short(sum) : ''}</span></div>
+          <div className="thin-scroll min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">{ls.map((l) => { const p = plotById(l.interestedPlot), od = l.followUp && l.followUp < t0 && !['Converted', 'Lost', 'Booked'].includes(l.status), td = l.followUp === t0; return (
+            <div key={l.id} draggable onDragStart={(e) => { e.dataTransfer.setData('text/plain', l.id); e.dataTransfer.effectAllowed = 'move'; }} onClick={() => leadModal(l)} className={cx('group cursor-grab rounded-lg border p-2 shadow-[0_1px_2px_rgba(16,40,24,.05)] transition-all duration-200 ease-out hover:border-brand-300 hover:shadow-[0_6px_16px_-8px_rgba(16,40,24,.25)] active:cursor-grabbing', isNew(l) ? 'border-sky-200 bg-sky-50' : 'border-slate-200 bg-white')}>
+              <div className="flex items-center gap-1.5"><Avatar name={l.name} size={24} /><b className="min-w-0 flex-1 truncate text-[12.5px] text-slate-900">{l.name}</b>{isNew(l) && <span className="rounded bg-sky-100 px-1.5 py-px text-[9.5px] font-bold uppercase tracking-wide text-sky-600 ring-1 ring-inset ring-sky-200">New</span>}<b className="text-[12px] tabular-nums text-brand-800">{short(l.budget)}</b></div>
+              <div className="relative mt-1 flex items-center gap-1 text-[10.5px] text-slate-400"><span className="tabular-nums">{l.phone}</span><span>·</span><span className="truncate">{l.source}</span>
+                <span className={cx("pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-md pl-4 opacity-0 transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100", isNew(l) ? "bg-gradient-to-l from-sky-50 via-sky-50 to-transparent" : "bg-gradient-to-l from-white via-white to-transparent")} onClick={(e) => e.stopPropagation()}><a href={'tel:' + l.phone} title="Call" className="grid h-5 w-5 place-items-center rounded bg-slate-100 text-slate-500 hover:bg-brand-100"><Icon n="phone" s={11} /></a><a href={'https://wa.me/' + String(l.phone).replace(/\D/g, '')} target="_blank" rel="noreferrer" title="WhatsApp" className="grid h-5 w-5 place-items-center rounded bg-emerald-50 text-[10px] font-bold text-emerald-600 hover:bg-emerald-100">W</a></span></div>
+              <div className="mt-1.5 flex items-center gap-1">{p ? <span className="rounded bg-slate-100 px-1.5 py-px text-[10.5px] font-bold text-slate-600">{p.plotNumber}</span> : <span className="text-[10.5px] text-slate-300">No plot</span>}
+                <span className={cx('ml-auto rounded-full px-1.5 py-px text-[10px] font-semibold', od ? 'bg-rose-50 text-rose-600' : td ? 'bg-amber-50 text-amber-600' : 'text-slate-400')}>{od ? 'Overdue · ' : td ? 'Today · ' : ''}{fdate(l.followUp)}</span>
+                <select value={l.status} onClick={(e) => e.stopPropagation()} onChange={(e) => move(l, e.target.value)} disabled={!canEdit()} title="Move to…" className="w-4 cursor-pointer appearance-none rounded bg-slate-100 text-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100">{LEAD_ST.map((x) => <option key={x} className="text-slate-800">{x}</option>)}</select></div>
+            </div>); })}
+            {!ls.length && <div className="grid h-16 place-items-center rounded-lg border border-dashed border-slate-300 text-[11px] text-slate-400">{over === st ? 'Release to move here' : 'Drop leads here'}</div>}
+          </div></div>); })}</div>
     </div>
   );
 }

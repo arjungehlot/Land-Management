@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSeed } from './seed.js';
 import { uid } from './src/lib/engine.js';
-import { loadEnv, aiEnabled, aiModel, TASKS } from './ai.js';
+import { loadEnv, aiEnabled, aiModel, TASKS, readLabels } from './ai.js';
 import { importPdf } from './pdfImport.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -118,6 +118,7 @@ async function nearbyElements(lat, lng, r) {
   NB.set(key, { t: Date.now(), v }); return v;
 }
 
+const aiRate = (id) => { const now = Date.now(), h = (AI_HITS.get(id) || []).filter((t) => now - t < 60000); if (h.length >= 40) return false; h.push(now); AI_HITS.set(id, h); return true; };
 // ----------------------------------------------------------------- API ----
 async function api(req, res, url) {
   const user = who(req), m = req.method, seg = url.pathname.split('/').filter(Boolean).slice(1); // after 'api'
@@ -126,6 +127,14 @@ async function api(req, res, url) {
     const chunks = []; let n = 0; for await (const d of req) { n += d.length; if (n > 80e6) return send(res, 413, { error: 'PDF is larger than 80 MB' }); chunks.push(d); }
     const buf = Buffer.concat(chunks); if (buf.slice(0, 5).toString() !== '%PDF-') return send(res, 400, { error: 'That file is not a PDF' });
     try { return send(res, 200, await importPdf(buf)); } catch (e) { return send(res, e.status || 500, { error: e.status ? e.message : 'Could not read this PDF: ' + e.message }); }
+  }
+  if (m === 'POST' && seg[0] === 'import' && seg[1] === 'labels') {   // one picture tile in, plot numbers out (AI vision; key stays on the server)
+    if (!ADMIN.includes(user.role)) return send(res, 403, { error: 'Only Admin can import a layout' });
+    if (!aiEnabled()) return send(res, 503, { error: 'AI is not set up. Add AI_API_KEY to the .env file and restart the server.' });
+    if (!aiRate(user.id)) return send(res, 429, { error: 'Too many AI requests. Wait a minute and try again.' });
+    const chunks = []; let n = 0; for await (const d of req) { n += d.length; if (n > 8e6) return send(res, 413, { error: 'Tile is larger than 8 MB' }); chunks.push(d); }
+    const buf = Buffer.concat(chunks), mime = buf[0] === 0xff ? 'image/jpeg' : buf[1] === 0x50 ? 'image/png' : null; if (!mime) return send(res, 400, { error: 'Not a JPEG/PNG tile' });
+    try { return send(res, 200, { labels: await readLabels(buf, mime) }); } catch (e) { return send(res, e.status || 502, { error: e.message }); }
   }
   const body = ['POST', 'PUT', 'PATCH'].includes(m) ? clean(await readBody(req)) : {};
   const [a, b, c] = seg;

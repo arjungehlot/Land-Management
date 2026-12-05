@@ -1,4 +1,5 @@
 // 2D planning canvas: pan / zoom, plot selection, boundary editing (drag vertices), measuring.
+import { roadRaster } from './roadMask.js';
 import { STATUS, plotCorners, plotRect, roadRect, pointInPoly, polyArea, bbox, r1 } from './engine.js';
 
 const AM = { garden: ['#c5e8b9', '#2f7d32'], club: ['#e6d9f5', '#6d4aa8'], tank: ['#cfe3f7', '#2f78c4'], parking: ['#d5d9df', '#556070'] };
@@ -23,7 +24,10 @@ export function createView2D(canvas, h) {
     T.ox = (W - (b.maxX - b.minX) * T.s) / 2 - b.minX * T.s; T.oy = (H + (b.maxY - b.minY) * T.s) / 2 + b.minY * T.s; draw();
   }
 
-  function draw() {
+  // one repaint per frame: wheel/drag/hover bursts no longer queue up dozens of slow full redraws
+  let raf = 0;
+  function draw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; render(); }); }
+  function render() {
     const d = h.data(); if (!d || !W) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#e6ece0'; ctx.fillRect(0, 0, W, H);
@@ -37,6 +41,8 @@ export function createView2D(canvas, h) {
     const P = poly(); ctx.beginPath(); P.forEach((p, i) => { const [x, y] = w2s(p.x, p.y); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath();
     ctx.save(); ctx.shadowColor = 'rgba(40,60,30,.28)'; ctx.shadowBlur = 20; ctx.fillStyle = '#eef3e2'; ctx.fill(); ctx.restore();
     ctx.save(); ctx.clip();
+    // roads built (Site progress → Roads & paving): dark grey, with a divider down the wide ones
+    { const rs = d.project?.settings?.site?.road; if (rs && rs !== 'no') { const R = roadRaster(d, rs); if (R) { const [rx, ry] = w2s(R.x0, R.y1), sz = R.res * T.s; ctx.imageSmoothingEnabled = false; ctx.drawImage(R.canvas, rx, ry, R.gw * sz, R.gh * sz); ctx.imageSmoothingEnabled = true; } } }
     // amenities (garden with trees + pond, club roof, tank, parking bays)
     for (const am of d.amenities || []) {
       const [c, st] = AM[am.type] || AM.garden, [x0, y0] = w2s(am.rect.x0, am.rect.y1), [x1, y1] = w2s(am.rect.x1, am.rect.y0), w = x1 - x0, hh = y1 - y0;
@@ -71,7 +77,7 @@ export function createView2D(canvas, h) {
     for (const p of d.plots || []) {
       const r = p.rect || plotRect(p), [x0, y0] = w2s(r.x0, r.y1), [x1, y1] = w2s(r.x1, r.y0), w = x1 - x0, hh = y1 - y0, dim = fs && !fs.has(p.id);
       ctx.globalAlpha = dim ? 0.18 : 1; ctx.fillStyle = (STATUS[p.status] || STATUS.Available).c;
-      if (p.rot) { ctx.beginPath(); plotCorners(p).forEach((q, i) => { const [sx, sy] = w2s(q.x, q.y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); }
+      if (p.rot || p.poly) { ctx.beginPath(); plotCorners(p).forEach((q, i) => { const [sx, sy] = w2s(q.x, q.y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); }
       else { ctx.fillRect(x0 + .5, y0 + .5, w - 1, hh - 1);
       ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(x0 + .5, y0 + .5, w - 1, hh - 1); }
       if (!dim && w > 26 && hh > 16) {
@@ -94,6 +100,7 @@ export function createView2D(canvas, h) {
     // design overlays: resize handles, ghost, marquee
     const dm = h.tool?.() === 'design' || h.tool?.() === 'addplot';
     if (dm && h.tool() === 'design' && multi.size === 1) { const p = (d.plots || []).find((q) => multi.has(q.id)); if (p && !ghost) { for (const k of HK) { const [hx, hy] = hpos(plotRect(p), k); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#b8860b'; ctx.lineWidth = 2; ctx.fillRect(hx - 5, hy - 5, 10, 10); ctx.strokeRect(hx - 5, hy - 5, 10, 10); } } }
+    if (edit && edit.type === 'moveMany' && edit.d) { const { dx, dy, bad } = edit.d; for (const id of edit.ids) { const q = (d.plots || []).find((z) => z.id === id); if (!q) continue; const r = plotRect(q), [a0, b0] = w2s(r.x0 + dx, r.y1 + dy), [a1, b1] = w2s(r.x1 + dx, r.y0 + dy); ctx.fillStyle = bad ? 'rgba(220,38,38,.3)' : 'rgba(22,163,74,.3)'; ctx.fillRect(a0, b0, a1 - a0, b1 - b0); ctx.strokeStyle = bad ? '#dc2626' : '#16a34a'; ctx.lineWidth = 1.5; ctx.strokeRect(a0, b0, a1 - a0, b1 - b0); } }
     if (ghost) { const [gx0, gy0] = w2s(ghost.r.x0, ghost.r.y1), [gx1, gy1] = w2s(ghost.r.x1, ghost.r.y0); ctx.fillStyle = ghost.bad ? 'rgba(220,38,38,.28)' : 'rgba(22,163,74,.28)'; ctx.fillRect(gx0, gy0, gx1 - gx0, gy1 - gy0); ctx.strokeStyle = ghost.bad ? '#dc2626' : '#16a34a'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(gx0, gy0, gx1 - gx0, gy1 - gy0); ctx.setLineDash([]);
       const wf = ghost.r.x1 - ghost.r.x0, hf = ghost.r.y1 - ghost.r.y0, tx = `${wf.toFixed(1)} × ${hf.toFixed(1)} ft = ${Math.round(wf * hf)} sq ft${ghost.bad ? ' ✕ ' + ghost.bad : ''}`; ctx.font = '700 11px Inter'; const tw = ctx.measureText(tx).width + 12; ctx.fillStyle = ghost.bad ? '#dc2626' : '#0d1b33'; ctx.fillRect((gx0 + gx1) / 2 - tw / 2, gy0 - 24, tw, 18); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(tx, (gx0 + gx1) / 2, gy0 - 11); }
     if (marq) { const x = Math.min(marq.x0, marq.x1), y = Math.min(marq.y0, marq.y1); ctx.fillStyle = 'rgba(37,99,235,.12)'; ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 1.2; ctx.fillRect(x, y, Math.abs(marq.x1 - marq.x0), Math.abs(marq.y1 - marq.y0)); ctx.strokeRect(x, y, Math.abs(marq.x1 - marq.x0), Math.abs(marq.y1 - marq.y0)); }
@@ -138,7 +145,8 @@ export function createView2D(canvas, h) {
       const hh = hitHandle(px, py); if (hh) { edit = { type: 'resize', k: hh.k, id: hh.p.id, r0: hh.r }; return; }
       const w = s2w(px, py), p = hitPlot(w), m = h.multi?.();
       if (p && m?.size === 1 && m.has(p.id)) { edit = { type: 'move', id: p.id, r0: plotRect(p), w0: w }; return; }
-      if (!p && e.shiftKey) { marq = { x0: px, y0: py, x1: px, y1: py }; return; }
+      if (p && m?.size > 1 && m.has(p.id)) { edit = { type: 'moveMany', ids: [...m], w0: w, d: null, hit: p.id }; return; }
+      marq = { x0: px, y0: py, x1: px, y1: py, hit: p ? p.id : null, add: e.shiftKey }; return;   // drag = box-select, plain click = toggle (right / middle button drag pans)
     }
     if (e.button === 0 && tl === 'addplot') { const w = s2w(px, py); edit = { type: 'add', a: { x: snap(w.x, 'x'), y: snap(w.y, 'y') } }; return; }
     drag = { x: px, y: py, ox: T.ox, oy: T.oy };
@@ -150,6 +158,7 @@ export function createView2D(canvas, h) {
       const w = s2w(px, py); moved = 5;
       if (edit.type === 'resize') { const r = { ...edit.r0 }, k = edit.k; if (k.includes('w')) r.x0 = snap(w.x, 'x', edit.id); if (k.includes('e')) r.x1 = snap(w.x, 'x', edit.id); if (k.includes('s')) r.y0 = snap(w.y, 'y', edit.id); if (k.includes('n')) r.y1 = snap(w.y, 'y', edit.id); setGhost(r, [edit.id]); }
       else if (edit.type === 'move') { let dx = w.x - edit.w0.x, dy = w.y - edit.w0.y; const r0 = edit.r0, nx0 = snap(r0.x0 + dx, 'x', edit.id), nx1 = snap(r0.x1 + dx, 'x', edit.id); dx = Math.abs(nx0 - (r0.x0 + dx)) <= Math.abs(nx1 - (r0.x1 + dx)) ? nx0 - r0.x0 : nx1 - r0.x1; const ny0 = snap(r0.y0 + dy, 'y', edit.id), ny1 = snap(r0.y1 + dy, 'y', edit.id); dy = Math.abs(ny0 - (r0.y0 + dy)) <= Math.abs(ny1 - (r0.y1 + dy)) ? ny0 - r0.y0 : ny1 - r0.y1; setGhost({ x0: r0.x0 + dx, x1: r0.x1 + dx, y0: r0.y0 + dy, y1: r0.y1 + dy }, [edit.id]); }
+      else if (edit.type === 'moveMany') { const dx = Math.round((w.x - edit.w0.x) * 2) / 2, dy = Math.round((w.y - edit.w0.y) * 2) / 2; edit.d = { dx, dy, bad: h.checkMany?.(edit.ids, dx, dy) }; }
       else if (edit.type === 'add') setGhost({ x0: edit.a.x, y0: edit.a.y, x1: snap(w.x, 'x'), y1: snap(w.y, 'y') }, []);
       draw(); return;
     }
@@ -163,8 +172,9 @@ export function createView2D(canvas, h) {
   canvas.addEventListener('pointerup', (e) => {
     const [px, py] = pos(e);
     if (vdrag >= 0) { const np = live; vdrag = -1; live = null; h.onBoundary?.(np); draw(); return; }
+    if (edit && edit.type === 'moveMany') { const ed = edit; edit = null; draw(); if (!ed.d || (!ed.d.dx && !ed.d.dy)) { h.onToggle?.(ed.hit); return; } h.onMoveMany?.(ed.ids, ed.d.dx, ed.d.dy); return; }
     if (edit) { const ed = edit, g = ghost; edit = null; ghost = null; draw(); if (!g && ed.type === 'move') h.onToggle?.(ed.id); if (g) { if (ed.type === 'add') h.onAddRect?.(g.r); else h.onRect?.(ed.id, g.r); } return; }
-    if (marq) { const q = marq; marq = null; const a = s2w(Math.min(q.x0, q.x1), Math.max(q.y0, q.y1)), b = s2w(Math.max(q.x0, q.x1), Math.min(q.y0, q.y1)); const ids = (h.data().plots || []).filter((p) => { const r = plotRect(p); return r.x0 < b.x && r.x1 > a.x && r.y0 < b.y && r.y1 > a.y; }).map((p) => p.id); h.onMarquee?.(ids); draw(); return; }
+    if (marq) { const q = marq; marq = null; if (Math.hypot(q.x1 - q.x0, q.y1 - q.y0) < 4) { h.onToggle?.(q.hit); draw(); return; } const a = s2w(Math.min(q.x0, q.x1), Math.max(q.y0, q.y1)), b = s2w(Math.max(q.x0, q.x1), Math.min(q.y0, q.y1)); const ids = (h.data().plots || []).filter((p) => { const r = plotRect(p); return r.x0 < b.x && r.x1 > a.x && r.y0 < b.y && r.y1 > a.y; }).map((p) => p.id); h.onMarquee?.(ids, q.add); draw(); return; }
     const was = drag; drag = null;
     if (was && moved < 4) {
       const w = s2w(px, py);
@@ -175,7 +185,7 @@ export function createView2D(canvas, h) {
   });
   canvas.addEventListener('pointerleave', () => { hover = null; h.onHover?.(null); draw(); });
   canvas.addEventListener('wheel', (e) => {
-    e.preventDefault(); const [px, py] = pos(e), w = s2w(px, py), k = e.deltaY < 0 ? 1.12 : 1 / 1.12; T.s = Math.min(40, Math.max(0.1, T.s * k)); T.ox = px - w.x * T.s; T.oy = py + w.y * T.s; draw();
+    e.preventDefault(); const [px, py] = pos(e), w = s2w(px, py); let dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1); if (Math.abs(dy) < 0.5) return; dy = Math.max(-120, Math.min(120, dy)); const k = Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0014)); T.s = Math.min(40, Math.max(0.1, T.s * k)); T.ox = px - w.x * T.s; T.oy = py + w.y * T.s; draw();
   }, { passive: false });
   canvas.addEventListener('dblclick', (e) => {
     if (h.tool?.() !== 'boundary') return; const [px, py] = pos(e), w = s2w(px, py), P = poly(); let best = null;
@@ -199,6 +209,6 @@ export function drawThumb(canvas, d, w = 300, hgt = 170) {
   c.beginPath(); B.forEach((p, i) => { const [x, y] = P(p.x, p.y); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); c.fillStyle = '#f7f4ea'; c.fill(); c.save(); c.clip();
   for (const a of d.amenities || []) rect(a.rect, (AM[a.type] || AM.garden)[0]);
   for (const r of d.roads || []) rect(r.rect || roadRect(r), '#6d7683');
-  for (const p of d.plots || []) { if (p.rot) { c.beginPath(); plotCorners(p).forEach((q, i) => { const [x, y] = P(q.x, q.y); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); c.fillStyle = (STATUS[p.status] || STATUS.Available).c; c.fill(); } else rect(plotRect(p), (STATUS[p.status] || STATUS.Available).c, '#fff'); }
+  for (const p of d.plots || []) { if (p.rot || p.poly) { c.beginPath(); plotCorners(p).forEach((q, i) => { const [x, y] = P(q.x, q.y); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); c.fillStyle = (STATUS[p.status] || STATUS.Available).c; c.fill(); } else rect(plotRect(p), (STATUS[p.status] || STATUS.Available).c, '#fff'); }
   c.restore(); c.beginPath(); B.forEach((p, i) => { const [x, y] = P(p.x, p.y); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); c.strokeStyle = '#0d1b33'; c.lineWidth = 1.8; c.stroke();
 }

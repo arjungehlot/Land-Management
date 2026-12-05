@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import * as E from '../lib/engine.js';
 import { useStore, S, api, toast, notify, emit, on, num, isAdmin, loadProject, confirmBox, plotById, mergeSelected, splitModal, resizeModal, deleteModal, renumberModal, undoRedo } from '../lib/store.js';
-import { fromLatLngRing, centeredGeo, rectToPath, ringArea } from '../lib/geo.js';
+import { fromLatLngRing, centeredGeo, rectToPath, ringArea, nudgeGeo, rotateGeo } from '../lib/geo.js';
 import { geocode } from '../lib/maps.js';
 import { layoutDocs } from '../lib/pricing.js';
 import { go } from '../lib/router.js';
@@ -58,7 +58,7 @@ export default function MapPage() {
     draw(); force((x) => x + 1);
   };
   const s = sig();
-  useEffect(() => { draw(); }, [s, p.id, geo?.lat0, geo?.lng0, mode === 'mark' || mode === 'divide']);
+  useEffect(() => { draw(); }, [s, p.id, geo?.lat0,geo?.lng0,geo?.rot, S.project.layout?.gates, mode === 'mark' || mode === 'divide']);
   useEffect(() => { M.current.ov?.setOpacity(op); M.current.pvOv && M.current.pvOv.setOpacity(op); }, [op]);
   useEffect(() => { M.current.base?.setType(type); }, [type]);
   useEffect(() => on('layout', () => { M.current.fitted = null; draw(); }), []);
@@ -116,6 +116,18 @@ export default function MapPage() {
     });
   };
 
+  // ---- adjust position / swap gates
+  const [adj, setAdj] = useState(false), [stp, setStp] = useState(2);
+  const saveGeo = (g) => { S.project.location = { ...S.project.location, geo: g }; draw(); notify(); clearTimeout(M.current.sv); M.current.sv = setTimeout(() => api.patch('/projects/' + S.project.id, { location: { ...S.project.location, geo: g } }).catch(() => toast('Could not save position', true)), 500); };
+  const nudge = (dx, dy) => geo && saveGeo(nudgeGeo(geo, dx * stp * 3.28084, dy * stp * 3.28084));
+  const turn = (d) => geo && saveGeo(rotateGeo(geo, S.project.boundary, d));
+  const resetRot = () => geo && saveGeo({ ...geo, rot: 0 });
+  const swapGates = async () => {
+    const gs = S.project.layout?.gates || []; if (gs.length < 2) return toast('This layout has no entry/exit gates to swap', true);
+    const en = gs.find((x) => x.type === 'entry'), ex = gs.find((x) => x.type === 'exit'); if (!en || !ex) return toast('Need both an Entry and an Exit gate', true);
+    const ng = gs.map((x) => (x === en ? { ...x, x: ex.x, y: ex.y, dir: ex.dir } : x === ex ? { ...x, x: en.x, y: en.y, dir: en.dir } : x));
+    Object.assign(S.project, await api.patch('/projects/' + S.project.id, { layout: { ...S.project.layout, gates: ng } })); draw(); notify(); toast('Entry and Exit swapped');
+  };
   const unplace = () => confirmBox('Remove this plan from the map?', 'Only the map position is removed. Plots, sales and all data stay safe in the project; you can place it again anytime.', 'Remove from map', async () => {
     Object.assign(S.project, await api.patch('/projects/' + S.project.id, { location: { ...S.project.location, geo: null } }));
     M.current.ov?.clear(); M.current.ov = null; S.sel = null; setIs3d(false); notify(); toast('Plan removed from the map');
@@ -140,28 +152,43 @@ export default function MapPage() {
   const L = pv?.L, ar = L ? L.plots.map((x) => x.area) : [];
 
   return (
-    <div className="flex h-[calc(100vh-6.6rem)] min-h-[520px] flex-col gap-2">
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <div className="mr-auto"><h1 className="font-display text-xl font-semibold text-slate-900">Land studio <span className="text-sm font-normal text-slate-400">· {p.name}</span></h1></div>
-        <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-500">Plots<input type="range" min="0.1" max="0.9" step="0.05" value={op} onChange={(e) => setOp(+e.target.value)} className="w-20 accent-brand-600" /></div>
+    <div className="flex h-[calc(100vh-5.4rem)] min-h-[520px] flex-col gap-2">
+      <div className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap [&_button]:!gap-1 [&_button]:!px-2 [&_button]:!py-1 [&_button]:!text-[11px] [&_svg]:!h-3 [&_svg]:!w-3">
+        <div className="mr-auto pr-1"><h1 className="font-display text-base font-semibold text-slate-900">Land studio <span className="text-xs font-normal text-slate-400">· {p.name}</span></h1></div>
+        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-500">Plots<input type="range" min="0.1" max="0.9" step="0.05" value={op} onChange={(e) => setOp(+e.target.value)} className="w-14 accent-brand-600" /></div>
         <Button size="sm" onClick={() => setType(type === 'hybrid' ? 'roadmap' : 'hybrid')}><Icon n="layers" s={14} />{type === 'hybrid' ? 'Satellite' : 'Street map'}</Button>
-        {adm && <Button size="sm" v={busyMode ? 'gold' : 'soft'} onClick={busyMode ? leaveMark : enterMark}><Icon n="edit" s={14} />{busyMode ? 'Cancel marking' : 'Mark / change land'}</Button>}
+        {adm && <Button size="sm" v={busyMode ? 'gold' : 'soft'} onClick={busyMode ? leaveMark : enterMark}><Icon n="edit" s={14} />{busyMode ? 'Cancel marking' : 'Mark land'}</Button>}
         {adm && !busyMode && geo && <Button size="sm" v={mode === 'edit' ? 'pri' : 'soft'} onClick={mode === 'edit' ? doneEdit : toEdit}><Icon n="layers" s={14} />Edit plots</Button>}
         {!busyMode && geo && <Button size="sm" v={is3d ? 'pri' : 'soft'} onClick={() => { if (mode === 'edit') doneEdit(); setIs3d(!is3d); }}><Icon n="cube" s={14} />3D model</Button>}
-        {adm && !busyMode && <Button size="sm" v="gold" onClick={() => { const m = M.current, c = m.map?.getCenter(); if (c) sessionStorage.setItem('newLandAt', JSON.stringify({ lat: c.lat, lng: c.lng, z: m.map.getZoom() })); go('lands/new'); }}><Icon n="plus" s={14} />Add another land</Button>}
-        {!busyMode && geo && <Button size="sm" v={showNear ? 'pri' : 'soft'} onClick={() => { setShowNear(!showNear); setPick(null); }}><Icon n="pin" s={14} />Nearby places</Button>}
-        {adm && !busyMode && geo && <Button size="sm" v="danger" onClick={unplace}><Icon n="trash" s={14} />Remove from map</Button>}
+        {adm && !busyMode && <Button size="sm" v="gold" onClick={() => { const m = M.current, c = m.map?.getCenter(); if (c) sessionStorage.setItem('newLandAt', JSON.stringify({ lat: c.lat, lng: c.lng, z: m.map.getZoom() })); go('lands/new'); }}><Icon n="plus" s={14} />Add land</Button>}
+        {!busyMode && geo && <Button size="sm" v={showNear ? 'pri' : 'soft'} onClick={() => { setShowNear(!showNear); setPick(null); }}><Icon n="pin" s={14} />Nearby</Button>}
+        {adm && !busyMode && geo && <Button size="sm" v={adj ? 'pri' : 'soft'} onClick={() => setAdj(!adj)}><Icon n="pin" s={14} />Adjust</Button>}
+        {adm && !busyMode && geo && <Button size="sm" onClick={swapGates} title="Swap Entry and Exit gates">⇄ Entry/Exit</Button>}
+        {adm && !busyMode && geo && <Button size="sm" v="danger" onClick={unplace}><Icon n="trash" s={14} />Remove</Button>}
         {adm && !busyMode && !geo && <Button size="sm" v={placing ? 'gold' : 'soft'} onClick={() => setPlacing(!placing)}><Icon n="pin" s={14} />Place existing plan</Button>}
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-slate-200 shadow-sm">
         <div className="absolute inset-0"><MapCanvas onMap={onMap} className="h-full w-full" /></div>
         {is3d && <View3DPanel onClose={() => setIs3d(false)} />}
-        {!is3d && <div className="absolute left-3 top-3 z-20 flex w-[min(420px,calc(100%-1.5rem))] items-center gap-1.5 rounded-xl bg-white p-1.5 shadow-lg ring-1 ring-slate-200">
+        {!is3d && <div className="absolute left-3 top-3 z-20 flex w-[min(300px,calc(100%-1.5rem))] items-center gap-1 rounded-lg bg-white p-1 text-xs [&_button]:!px-2 [&_button]:!py-1 [&_button]:!text-[11px] shadow-lg ring-1 ring-slate-200">
           <Icon n="search" s={16} className="ml-2 shrink-0 text-slate-400" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && find()} placeholder={busyMode ? 'Search a place to find your land…' : 'Find plot (e.g. A-05) or search a place…'} className="min-w-0 flex-1 bg-transparent px-1 py-1.5 text-sm outline-none placeholder:text-slate-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && find()} placeholder={busyMode ? 'Search a place to find your land…' : 'Find plot (A-05) or place…'} className="min-w-0 flex-1 bg-transparent px-1 py-1 text-xs outline-none placeholder:text-slate-400" />
           <Button size="sm" v="pri" onClick={find} disabled={busy}>Find</Button><Button size="sm" onClick={locate} title="My location"><Icon n="pin" s={14} /></Button>
         </div>}
 
+        {adj && geo && mode === 'view' && !is3d && <div className="absolute right-3 top-3 z-20 w-[230px] rounded-xl bg-white p-3 shadow-xl ring-1 ring-slate-200">
+          <div className="mb-2 flex items-center justify-between"><b className="font-display text-sm text-slate-900">Adjust position</b><button className="text-slate-400 hover:text-slate-700" onClick={() => setAdj(false)}>✕</button></div>
+          <div className="mb-2 flex items-center gap-1 text-[11px] text-slate-500">Step {[0.5, 1, 2, 5, 10].map((v) => <button key={v} onClick={() => setStp(v)} className={'rounded px-1.5 py-0.5 ' + (stp === v ? 'bg-brand-700 text-white' : 'bg-slate-100')}>{v}m</button>)}</div>
+          <div className="mx-auto grid w-[132px] grid-cols-3 gap-1">
+            <span /><Button size="sm" onClick={() => nudge(0, 1)} title="Move up (north)">▲</Button><span />
+            <Button size="sm" onClick={() => nudge(-1, 0)} title="Move left">◀</Button><span className="grid place-items-center text-[10px] text-slate-400">move</span><Button size="sm" onClick={() => nudge(1, 0)} title="Move right">▶</Button>
+            <span /><Button size="sm" onClick={() => nudge(0, -1)} title="Move down (south)">▼</Button><span />
+          </div>
+          <div className="mt-3 text-[11px] text-slate-500">Rotate · now <b>{(geo.rot || 0).toFixed(1)}°</b></div>
+          <div className="mt-1 grid grid-cols-6 gap-1">{[[-5, '↺5'], [-1, '↺1'], [-0.2, '↺.2'], [0.2, '↻.2'], [1, '↻1'], [5, '↻5']].map(([d, t]) => <Button key={t} size="sm" onClick={() => turn(d)} title={(d < 0 ? 'Rotate clockwise ' : 'Rotate anticlockwise ') + Math.abs(d) + '°'}>{t}</Button>)}</div>
+          <div className="mt-2 flex gap-1.5"><Button size="sm" onClick={resetRot}>Reset rotation</Button><Button size="sm" v="pri" className="ml-auto" onClick={() => setAdj(false)}>Done</Button></div>
+          <p className="mt-2 text-[10px] leading-snug text-slate-400">Saved automatically. ↺ = clockwise, ↻ = anticlockwise.</p>
+        </div>}
         {showNear && mode === 'view' && !is3d && <div className="absolute left-3 top-[4.2rem] z-20 max-h-[calc(100%-5.2rem)] w-[min(320px,calc(100%-1.5rem))] overflow-auto rounded-xl bg-white p-3.5 shadow-xl ring-1 ring-slate-200"><div className="mb-2 flex items-center"><h3 className="font-display text-[15px] font-semibold">Around your land</h3><button className="ml-auto text-xs text-slate-400" onClick={() => setShowNear(false)}>✕</button></div><NearbyList nb={nb} active={pick} onPick={(x) => setPick(x.id)} /></div>}
         {mode === 'mark' && <Side title="1 · Mark your land">
           <p className="text-xs leading-relaxed text-slate-500">Search the place, zoom in, then <b>click each corner</b> of your land on the satellite image. Drag a yellow dot to fine-tune.</p>

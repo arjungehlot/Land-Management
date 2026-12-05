@@ -14,7 +14,7 @@ export function drawLayout(L, map, geo, data, opts = {}) {
   for (const r of data.roads || []) add(rectToPath(geo, r.rect || E.roadRect(r)), { fillColor: '#2f343c', fillOpacity: 0.82, stroke: false, interactive: false });
   for (const p of data.plots || []) {
     const base = { fillColor: (E.STATUS[p.status] || E.STATUS.Available).c, fillOpacity: opts.opacity ?? 0.55, color: '#ffffff', opacity: 0.95, weight: 1.2, interactive: !!opts.onPlot };
-    const pg = add(p.rot ? polyToPath(geo, E.plotCorners(p)) : rectToPath(geo, E.plotRect(p)), base); plotPolys.set(p.id, pg);
+    const pg = add((p.rot || p.poly) ? polyToPath(geo, E.plotCorners(p)) : rectToPath(geo, E.plotRect(p)), base); plotPolys.set(p.id, pg);
     if (opts.onPlot) { pg.on('click', (e) => { L.DomEvent.stopPropagation(e); opts.onPlot(p); }); pg.on('mouseover', () => pg.setStyle({ color: '#fde047', weight: 2.5 })); pg.on('mouseout', () => pg.setStyle(sty(p.id))); }
     const c = E.rectCenter(E.plotRect(p)); label(toLatLng(geo, c.x, c.y), p.plotNumber, 'gm-plot', `<b class="f">${p.plotNumber}</b><b class="s">${String(p.plotNumber).split(/[-\s]/).pop()}</b>`);
   }
