@@ -108,10 +108,11 @@ export default function MapPage() {
   const backToMark = () => { const m = M.current; clearPv(); m.mode = 'mark'; setMode('mark'); setPv(null); m.poly?.setStyle({ fillOpacity: 0.25 }); m.markers.forEach((k) => k.dragging.enable()); };
   const apply = () => {
     if (!pv) return;
-    confirmBox('Use this land and replace the layout?', `The ${S.plots.length} current plots are replaced by <b>${pv.L.plots.length}</b> new plots on the land you marked (${num(E.polyArea(pv.boundary))} sq ft). The old layout is saved under <b>Layout versions</b>.`, 'Apply & save', async () => {
+    const soldN = S.plots.filter((x) => x.status !== 'Available').length;
+    confirmBox(soldN ? '⚠ Sold / booked plots will be reset' : 'Use this land and replace the layout?', `${soldN ? `<b style="color:#dc2626">${soldN} plot(s) with sales activity</b> will go back to Available. ` : ''}The ${S.plots.length} current plots are replaced by <b>${pv.L.plots.length}</b> new plots on the land you marked (${num(E.polyArea(pv.boundary))} sq ft). The old layout is saved under <b>Layout versions</b>.`, 'Apply & save', async () => {
       const { boundary: B, geo: g, L, P } = pv, base = +f.basePrice || 1850;
       await api.patch('/projects/' + p.id, { boundary: B, totalArea: Math.round(E.polyArea(B)), location: { ...p.location, lat: +g.lat0.toFixed(6), lng: +g.lng0.toFixed(6), geo: g }, settings: { ...S.project.settings, ...P, basePrice: base } });
-      await api.post(`/projects/${p.id}/layout`, { ...layoutDocs(L, p.id, base, p.owner || ''), backupName: 'Layout before map redesign ' + new Date().toLocaleString('en-IN') });
+      await api.post(`/projects/${p.id}/layout`, { ...layoutDocs(L, p.id, base, p.owner || ''), confirmReplace: true, backupName: 'Layout before map redesign ' + new Date().toLocaleString('en-IN') });
       leaveMark(); await loadProject(p.id); emit('layout'); toast(`${L.plots.length} plots created on your land`);
     });
   };

@@ -36,7 +36,7 @@ export const Card = ({ title, sub, action, className = '', children, pad = true 
 export const PageHead = ({ title, sub, children }) => (
   <div className="mb-5 flex flex-wrap items-end gap-3"><div><h1 className="font-display text-2xl font-semibold text-slate-900">{title}</h1>{sub && <p className="mt-0.5 text-sm text-slate-500">{sub}</p>}</div><span className="flex-1" /><div className="flex flex-wrap items-center gap-2">{children}</div></div>
 );
-const BADGE = { Available: 'bg-emerald-50 text-emerald-700 ring-emerald-200', Reserved: 'bg-amber-50 text-amber-700 ring-amber-200', Booked: 'bg-blue-50 text-blue-700 ring-blue-200', Sold: 'bg-red-50 text-red-700 ring-red-200', Hold: 'bg-violet-50 text-violet-700 ring-violet-200', Blocked: 'bg-slate-100 text-slate-600 ring-slate-300', Under: 'bg-pink-50 text-pink-700 ring-pink-200' };
+export const BADGE = { Available: 'bg-emerald-50 text-emerald-700 ring-emerald-200', Reserved: 'bg-amber-50 text-amber-700 ring-amber-200', Booked: 'bg-blue-50 text-blue-700 ring-blue-200', Sold: 'bg-red-50 text-red-700 ring-red-200', Hold: 'bg-violet-50 text-violet-700 ring-violet-200', Blocked: 'bg-slate-100 text-slate-600 ring-slate-300', Under: 'bg-pink-50 text-pink-700 ring-pink-200' };
 export const StatusBadge = ({ s }) => (
   <span className={cx('inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset', BADGE[s.split(' ')[0]] || BADGE.Blocked)}><i className="h-1.5 w-1.5 rounded-full" style={{ background: E.STATUS[s]?.c }} />{s}</span>
 );
@@ -58,3 +58,16 @@ export const Tabs = ({ items, value, onChange, className = '' }) => (
   <div className={cx('inline-flex rounded-xl bg-slate-100 p-1', className)}>{items.map(([k, l]) => <button key={k} onClick={() => onChange(k)} className={cx('rounded-lg px-3 py-1.5 text-xs font-semibold transition', value === k ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-500 hover:text-slate-800')}>{l}</button>)}</div>
 );
 export const THead = ({ cols }) => <thead><tr className="border-b border-slate-200 text-left text-[11px] uppercase tracking-wide text-slate-400">{cols.map((c, i) => <th key={i} className={cx('px-3 py-2 font-semibold', typeof c === 'object' && c.num && 'text-right')}>{typeof c === 'object' ? c.t : c}</th>)}</tr></thead>;
+
+// compact data table with a fixed (sticky) header; rows are passed as children
+export const DTable = ({ cols, children, max = 'calc(100vh - 9.5rem)', min = 760, className = '' }) => (
+  <div className={cx('thin-scroll overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm', className)} style={{ maxHeight: max }}>
+    <table className="w-full border-separate border-spacing-0 text-[12.5px]" style={{ minWidth: min }}>
+      <thead className="sticky top-0 z-10"><tr>{cols.map((c, i) => <th key={i} className={cx('whitespace-nowrap border-b border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400', typeof c === 'object' && c.num ? 'text-right' : 'text-left')}>{typeof c === 'object' ? c.t : c}</th>)}</tr></thead>
+      <tbody>{children}</tbody>
+    </table>
+  </div>
+);
+export const TD = 'border-b border-slate-100 px-2.5 py-1.5 ';
+export const rowCls = (i) => cx('transition-colors hover:bg-brand-50/50', i % 2 ? 'bg-slate-50/40' : 'bg-white');
+export const IconBtn = ({ n, title, danger, ...p }) => <button type="button" title={title} {...p} className={cx('grid h-6 w-6 place-items-center rounded-md text-slate-400 transition', danger ? 'hover:bg-red-50 hover:text-red-600' : 'hover:bg-brand-50 hover:text-brand-700', p.className)}><Icon n={n} s={13} /></button>;

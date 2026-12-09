@@ -351,8 +351,8 @@ export function deleteModal(ids) {
 }
 export function addPlotModal(rect) {
   if (!needAdmin()) return; const bad = rectProblem(rect); if (bad) return toast(bad, true);
-  const c = E.rectCenter(rect), tpl = [...S.plots].sort((a, b) => { const da = E.rectCenter(E.plotRect(a)), db = E.rectCenter(E.plotRect(b)); return Math.hypot(da.x - c.x, da.y - c.y) - Math.hypot(db.x - c.x, db.y - c.y); })[0];
-  if (!tpl) return toast('Generate a layout first', true);
+  const c = E.rectCenter(rect); let tpl = [...S.plots].sort((a, b) => { const da = E.rectCenter(E.plotRect(a)), db = E.rectCenter(E.plotRect(b)); return Math.hypot(da.x - c.x, da.y - c.y) - Math.hypot(db.x - c.x, db.y - c.y); })[0];
+  if (!tpl) tpl = { projectId: S.project.id, block: 'A', row: 'A', facing: 'North', roadFacing: 'main', corner: false, owner: S.project.owner || '', pricePerSqFt: +(S.project.settings?.basePrice) || 1850 };   // first plot of an empty land: start from project defaults
   const f = E.rectToPlotFields(tpl, rect);
   modal({ title: 'Add new plot', html: `<p style="margin-top:0">${f.width} × ${f.length} ft · <b>${num(f.area, 1)} sq ft</b></p>`, fields: [{ name: 'no', label: 'Plot number', value: `N-${String(S.plots.length + 1).padStart(2, '0')}` }, { name: 'rate', label: 'Rate (₹/sq ft)', type: 'number', value: tpl.pricePerSqFt }, { name: 'facing', label: 'Facing', type: 'select', options: ['North', 'South', 'East', 'West'], value: tpl.facing }], ok: 'Add plot',
     onOk: async (v) => { const doc = { ...E.newPlotFrom({ ...tpl, facing: v.facing, pricePerSqFt: +v.rate }, rect, v.no), projectId: S.project.id, block: tpl.block }; await bulk('Add plot ' + v.no, [{ op: 'create', col: 'plots', doc }], [{ op: 'delete', col: 'plots', id: doc.id }]); toast('Plot ' + v.no + ' added'); } });

@@ -22,7 +22,9 @@ fs.mkdirSync(UP, { recursive: true });
 let db;
 const COLS = ['projects', 'plots', 'roads', 'amenities', 'features', 'leads', 'visits', 'payments', 'users', 'layouts', 'audit'];
 function load() {
-  try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { db = buildSeed(); save(true); console.log('✓ Demo project "Green Valley Residency" created'); }
+  let raw = null; try { raw = fs.readFileSync(DB_FILE, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') { console.error('✗ Cannot read ' + DB_FILE + ': ' + e.message + ' – refusing to start so your data is not overwritten'); process.exit(1); } }
+  if (raw === null) { db = buildSeed(); save(true); console.log('✓ Demo project "Green Valley Residency" created'); }
+  else { try { db = JSON.parse(raw); } catch (e) { const bad = DB_FILE + '.corrupt-' + Date.now(); fs.writeFileSync(bad, raw); console.error('✗ db.json is damaged (' + e.message + '). A copy was kept as ' + bad); try { db = JSON.parse(fs.readFileSync(DB_FILE + '.bak', 'utf8')); console.error('  → restored from db.json.bak'); } catch { console.error('  → no usable backup, refusing to start'); process.exit(1); } } }
   COLS.forEach((c) => (db[c] ||= []));
   ensureOccupations();
 }
@@ -37,10 +39,18 @@ export function ensureOccupations() {
 }
 let timer = null;
 function save(now = false) {
-  const w = () => { const tmp = DB_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(db)); fs.renameSync(tmp, DB_FILE); };
+  const w = () => {
+    timer = null; const tmp = DB_FILE + '.tmp', json = JSON.stringify(db);
+    for (let i = 0; i < 5; i++) {   // Windows can briefly lock the file (antivirus / OneDrive / indexer): retry instead of crashing
+      try { fs.writeFileSync(tmp, json); if (fs.existsSync(DB_FILE)) { try { fs.copyFileSync(DB_FILE, DB_FILE + '.bak'); } catch { /* ignore */ } } fs.renameSync(tmp, DB_FILE); return; }
+      catch (e) { if (i === 4) { console.error('✗ SAVE FAILED: ' + e.message); try { fs.writeFileSync(DB_FILE, json); return; } catch (e2) { console.error('✗ SAVE FAILED AGAIN: ' + e2.message); } } else { const t = Date.now(); while (Date.now() - t < 60) { /* wait */ } } }
+    }
+  };
   if (now) return w();
   clearTimeout(timer); timer = setTimeout(w, 150);
 }
+const flush = () => { if (timer) { clearTimeout(timer); try { save(true); } catch { /* ignore */ } } };
+process.on('SIGINT', () => { flush(); process.exit(0); }); process.on('SIGTERM', () => { flush(); process.exit(0); }); process.on('exit', flush);
 load();
 
 // ---------------------------------------------------------------- RBAC ----
@@ -86,6 +96,13 @@ function snapshot(pid, name, user) {
   const data = { plots: db.plots.filter((x) => x.projectId === pid), roads: db.roads.filter((x) => x.projectId === pid), amenities: db.amenities.filter((x) => x.projectId === pid), layout: pr.layout, boundary: pr.boundary };
   const v = { id: uid('lay'), projectId: pid, name, createdAt: new Date().toISOString(), createdBy: user.name, score: pr.layout?.score ?? null, stats: pr.layout?.stats ?? null, plotCount: data.plots.length, sold: data.plots.filter((p) => p.status === 'Sold').length, data: JSON.parse(JSON.stringify(data)) };
   db.layouts.push(v); return v;
+}
+// plots that carry sales activity: replacing the layout would drop them (their payments / leads / visits would be left pointing at nothing)
+function committedOf(pid) { return db.plots.filter((x) => x.projectId === pid && x.status !== 'Available'); }
+function lossGuard(res, pid, body) {
+  const c = committedOf(pid); if (!c.length || body.confirmReplace === true) return false;
+  const ids = new Set(c.map((x) => x.id)), paid = db.payments.filter((p) => ids.has(p.plotId)).reduce((a, p) => a + Number(p.amount || 0), 0);
+  send(res, 409, { error: `${c.length} plot(s) with sales activity would be reset to Available`, code: 'COMMITTED', committed: c.length, paid }); return true;
 }
 function replaceLayout(pid, d) {
   for (const c of ['plots', 'roads', 'amenities']) db[c] = db[c].filter((x) => x.projectId !== pid).concat((d[c] || []).map((x) => ({ ...x, projectId: pid })));
@@ -188,6 +205,7 @@ async function api(req, res, url) {
   // ---- layouts / versions
   if (a === 'projects' && c === 'layout' && m === 'POST') {
     if (!ADMIN.includes(user.role)) return send(res, 403, { error: 'Admin only' });
+    if (lossGuard(res, b, body)) return;
     const v = snapshot(b, body.backupName || 'Auto-saved before new layout', user);
     replaceLayout(b, body); log(user, 'Applied new layout', 'project', db.projects.find((p) => p.id === b), [{ field: 'layout', old: v.name, new: body.layout?.versionName || 'new' }]);
     save(); return send(res, 200, bootstrap(b));
@@ -196,6 +214,7 @@ async function api(req, res, url) {
   if (a === 'layouts' && c === 'restore' && m === 'POST') {
     if (!ADMIN.includes(user.role)) return send(res, 403, { error: 'Admin only' });
     const v = db.layouts.find((x) => x.id === b); if (!v) return send(res, 404, { error: 'Version not found' });
+    if (lossGuard(res, v.projectId, body)) return;
     snapshot(v.projectId, 'Auto-saved before restoring "' + v.name + '"', user); replaceLayout(v.projectId, v.data);
     log(user, 'Restored layout version', 'project', db.projects.find((p) => p.id === v.projectId), [{ field: 'layout', old: null, new: v.name }]); save(); return send(res, 200, bootstrap(v.projectId));
   }

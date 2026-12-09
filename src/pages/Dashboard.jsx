@@ -10,7 +10,7 @@ const months = () => { const a = [], d = new Date(); d.setDate(1); for (let i = 
 const mk = (s) => { if (!s) return -1; const d = new Date(s); return d.getFullYear() * 12 + d.getMonth(); };
 
 const Tile = ({ label, value, sub, color, icon }) => (
-  <div className="relative flex min-w-0 items-center gap-2 overflow-hidden rounded-xl border border-slate-200/70 bg-white px-2.5 py-1.5 shadow-[0_1px_2px_rgba(16,40,24,.04)] transition hover:shadow-[0_4px_14px_-6px_rgba(16,40,24,.18)]">
+  <div className="relative flex min-w-0 items-center gap-2 overflow-hidden rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 shadow-[0_1px_2px_rgba(16,40,24,.04)] transition hover:shadow-[0_4px_14px_-6px_rgba(16,40,24,.18)]">
     <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg" style={{ background: color + '1f', color }}>{icon ? <Icon n={icon} s={14} /> : <i className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />}</span>
     <div className="min-w-0 leading-tight"><div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">{label}</div><div className="truncate text-[17px] font-bold tracking-tight text-slate-900 tabular-nums">{value}</div><div className="truncate text-[10px] text-slate-400">{sub}</div></div>
   </div>
